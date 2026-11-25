@@ -9,6 +9,13 @@ if [ "${1:-}" = probe ]; then
   for f in partial-error.json eval-wrapper.stderr.log eval-wrapper.stdout.log progress.json result.json; do
     echo "== $f"; tail -40 "$D/$f" 2>&1
   done
+  for d in "$D"/*/; do
+    echo "== RUN $d"
+    tail -1 "$d/results.jsonl" 2>&1 | head -c 600
+    echo
+    grep -a -h 'validation loss at iteration 17242' "$d"/logs/*/train-*.log 2>/dev/null | tail -2
+    grep -a -h -E 'Error|Traceback|AssertionError' "$d"/logs/*/train-*.log 2>/dev/null | tail -3
+  done
   exit 0
 fi
 python "$root/scripts/review_stage_data.py" >/dev/null || { echo "DATA_FAIL"; exit 0; }
