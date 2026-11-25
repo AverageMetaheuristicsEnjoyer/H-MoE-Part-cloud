@@ -11,9 +11,20 @@ if [ "${1:-}" = probe ]; then
   done
   for d in "$D"/*/; do
     echo "== RUN $d"
-    tail -1 "$d/results.jsonl" 2>&1 | head -c 600
-    echo
-    grep -a -h 'validation loss at iteration 17242' "$d"/logs/*/train-*.log 2>/dev/null | tail -2
+    python3 - "$d/results.jsonl" <<'PY' 2>&1
+import json, sys
+try:
+    rec = json.loads(open(sys.argv[1]).read().splitlines()[-1])
+except Exception as e:
+    print("no-results", e); raise SystemExit
+def walk(o, pre=""):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if isinstance(v, (dict, list)): walk(v, pre + k + ".")
+            elif any(t in k.lower() for t in ("loss", "iteration", "grad_norm", "step_s", "status", "exit")):
+                print(pre + k, "=", v)
+walk(rec)
+PY
     grep -a -h -E 'Error|Traceback|AssertionError' "$d"/logs/*/train-*.log 2>/dev/null | tail -3
   done
   exit 0
