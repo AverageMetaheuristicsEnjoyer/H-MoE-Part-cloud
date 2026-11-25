@@ -267,6 +267,13 @@ def base_arm_env(unique):
         env.update({"STAGE3_MOE_LIONMUON_ENERGYCAL": "0",
                     "STAGE3_MOE_LIONMUON_PROB": "0:0.35,1:0.05"})
     elif ARM == "lm3block":
+        # The depth split must follow the model actually built by the launcher, not a stale constant.
+        config_text = (ROOT / "configs" / "stage3-moe-1p029b.sh").read_text(errors="replace")
+        declared = re.search(r"--num-layers\s+(\d+)", config_text)
+        if not declared or int(declared.group(1)) != MODEL_LAYERS:
+            raise RuntimeError(
+                f"lm3block layer count mismatch: config says {declared.group(1) if declared else 'missing'}, "
+                f"MODEL_LAYERS is {MODEL_LAYERS}")
         env.update({"STAGE3_MOE_LIONMUON_PROB": "0:0.35,1:0.05",
                     "STAGE3_MOE_LIONMUON_BLOCK_FACTORS": "1.5,0.75,0.75",
                     "STAGE3_MOE_LIONMUON_NUM_LAYERS": str(MODEL_LAYERS)})
