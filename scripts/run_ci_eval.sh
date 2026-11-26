@@ -14,6 +14,12 @@ if [ "${1:-}" = probe ]; then
     echo "== df after"; df -h /workspace-SR006.nfs3 | tail -1
     du -sh "$D"/* 2>/dev/null | sort -h | tail -8
   fi
+  if [ "${HMOE_CLEAN_CKPT:-}" = 1 ]; then
+    for d in "$D"/review-ckpt-*; do
+      case "$d" in *review-ckpt-lm) echo "keep $d";; *) echo "rm $d"; rm -rf "$d";; esac
+    done
+    echo "== df after ckpt"; df -h /workspace-SR006.nfs3 | tail -1
+  fi
   echo "== ls $D"; ls -la "$D" 2>&1 | head -30
   for f in partial-error.json eval-wrapper.stderr.log eval-wrapper.stdout.log progress.json result.json; do
     echo "== $f"; tail -40 "$D/$f" 2>&1
