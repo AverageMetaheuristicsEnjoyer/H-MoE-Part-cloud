@@ -5,6 +5,15 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 export PYTHONPATH="$root/third_party/Megatron-LM:$root/third_party/emerging-optimizers:$root/third_party/coat:$root"
 if [ "${1:-}" = probe ]; then
   D=${HMOE_PROBE_DIR:?probe dir}
+  if [ "${HMOE_CLEAN:-}" = 1 ]; then
+    echo "== df before"; df -h /workspace-SR006.nfs3 | tail -1
+    rm -rf "$D/data-cache"
+    for s in coatact-nat8712e coatact-emu8712e warmmuon-mab softmuon-ma3 coatact-replicate2 mxfp8-adamwe mxfp8-muone; do
+      find "$D" -maxdepth 1 -type d -name "*-$s" -exec find {} -name 'train-*.log' -delete \;
+    done
+    echo "== df after"; df -h /workspace-SR006.nfs3 | tail -1
+    du -sh "$D"/* 2>/dev/null | sort -h | tail -8
+  fi
   echo "== ls $D"; ls -la "$D" 2>&1 | head -30
   for f in partial-error.json eval-wrapper.stderr.log eval-wrapper.stdout.log progress.json result.json; do
     echo "== $f"; tail -40 "$D/$f" 2>&1
