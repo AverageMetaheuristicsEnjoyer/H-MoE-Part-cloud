@@ -13,6 +13,7 @@ if [ "${1:-}" = probe ]; then
     done
     echo "== df after"; df -h /workspace-SR006.nfs3 | tail -1
     du -sh "$D"/* 2>/dev/null | sort -h | tail -8
+    du -sh "$D"/hmoe-lionmoe-20261123/* 2>/dev/null | sort -h | tail -10
   fi
   if [ "${HMOE_CLEAN_CKPT:-}" = 1 ]; then
     for d in "$D"/review-ckpt-*; do
