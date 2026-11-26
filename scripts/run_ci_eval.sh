@@ -20,6 +20,12 @@ if [ "${1:-}" = probe ]; then
     done
     echo "== df after ckpt"; df -h /workspace-SR006.nfs3 | tail -1
   fi
+  if [ "${HMOE_CLEAN_LM_ROLL:-}" = 1 ]; then
+    du -sh "$D"/review-ckpt-lm/iter_* 2>/dev/null
+    rm -rf "$D"/review-ckpt-lm/iter_*
+    echo "== df after lm-roll"; df -h /workspace-SR006.nfs3 | tail -1
+    df -h /home/jovyan /workspace-SR006.nfs2 2>/dev/null | tail -2
+  fi
   echo "== ls $D"; ls -la "$D" 2>&1 | head -30
   for f in partial-error.json eval-wrapper.stderr.log eval-wrapper.stdout.log progress.json result.json; do
     echo "== $f"; tail -40 "$D/$f" 2>&1
