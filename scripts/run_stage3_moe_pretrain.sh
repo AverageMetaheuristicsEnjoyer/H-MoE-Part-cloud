@@ -556,6 +556,20 @@ case "$mode" in
     probe_measure=1
     eval_args=(--full-validation --eval-micro-batch-size 1 --eval-global-batch-size 1)
     ;;
+  eval-val-subset)
+    # Matched-protocol per-sample capture of the SAME validation sequence set the training
+    # curves used (DP4 x mb13 x eval-iters32 = 1664 seq): DP4, eval-mb 1, eval-iters 416/rank.
+    train_iters=$full_iters
+    target_iters=$full_iters
+    decay_iters=$full_decay_iters
+    eval_load=${STAGE3_MOE_EVAL_LOAD:?set STAGE3_MOE_EVAL_LOAD to the checkpoint directory}
+    save_args=()
+    load_args=(--load "$eval_load" --no-load-optim --no-load-rng
+               --override-opt_param-scheduler)
+    probe_warmup=0
+    probe_measure=1
+    eval_args=(--eval-micro-batch-size 1 --eval-global-batch-size "${STAGE3_MOE_NPROC:-4}")
+    ;;
   eval-routing-fixed)
     train_iters=1
     target_iters=$full_iters

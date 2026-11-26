@@ -468,9 +468,13 @@ def eval_environment(eval_load, corpus_root, unique):
         "STAGE3_MOE_DATA_CACHE_PATH": str(TMP / "data-cache"),
         "STAGE3_MOE_RUN_SUFFIX": unique,
         "STAGE3_MOE_DATA_ROOT": corpus_root,
-        "STAGE3_MOE_SEED": str(SEED), "STAGE3_MOE_NPROC": "1",
-        "STAGE3_MOE_MICRO_BATCH": "16", "STAGE3_MOE_EP": "1",
-        "STAGE3_MOE_EVAL_ITERS": "32", "STAGE3_MOE_EVAL_INTERVAL": "300", "STAGE3_MOE_LOG_INTERVAL": "1",
+        "STAGE3_MOE_SEED": str(SEED),
+        "STAGE3_MOE_NPROC": "4" if os.environ.get("HMOE_EVAL_MODE") == "eval-val-subset" else "1",
+        "STAGE3_MOE_MICRO_BATCH": "1" if os.environ.get("HMOE_EVAL_MODE") == "eval-val-subset" else "16",
+        "STAGE3_MOE_EP": "1",
+        "STAGE3_MOE_EVAL_ITERS": "416" if os.environ.get("HMOE_EVAL_MODE") == "eval-val-subset" else "32",
+        "STAGE3_MOE_EVAL_INTERVAL": "300", "STAGE3_MOE_LOG_INTERVAL": "1",
+        "STAGE3_MOE_EVAL_MODE": os.environ.get("HMOE_EVAL_MODE", "eval-full-dev"),
         "STAGE3_MOE_DISABLE_TEST_EVAL": "1", "STAGE3_MOE_ROUTING_TELEMETRY_INTERVAL": "10",
         "STAGE3_MOE_SCHEDULE_ITERS": str(ENDPOINT_ITERATION),
         "STAGE3_MOE_MUON_PRESET": "lm5r50", "STAGE3_MOE_MUON_VARIANT": "lionmuon",
@@ -523,10 +527,15 @@ def analyze_evaluation(wrapper_stdout, unique, capture_path, aggregate_from_reco
     training_lines = re.findall(r"iteration\s+\d+/\s*\d+ \|.*?lm loss:", log_text)
     if training_lines:
         raise RuntimeError(f"Training progress lines present during eval-only job: {len(training_lines)}")
-    result_path = OUTPUT / "eval" / "logs" / f"stage3-muon_bf16_state_fp32-eval-full-dev-{unique}" / "results.jsonl"
+    mode = os.environ.get("HMOE_EVAL_MODE", "eval-full-dev")
+    result_path = OUTPUT / "eval" / "logs" / f"stage3-muon_bf16_state_fp32-{mode}-{unique}" / "results.jsonl"
     record = json.loads(result_path.read_text().splitlines()[-1])
     argv = record["provenance"]["argv"]
-    assert "--full-validation" in argv
+    if mode == "eval-val-subset":
+        assert "--full-validation" not in argv
+        assert argv[argv.index("--eval-iters") + 1] == "416"
+    else:
+        assert "--full-validation" in argv
     assert "--no-load-optim" in argv and "--no-load-rng" in argv and "--override-opt_param-scheduler" in argv
     assert "--skip-train" not in argv and "--save" not in argv
     assert not any(argument.startswith("--fp8") for argument in argv)
@@ -535,7 +544,7 @@ def analyze_evaluation(wrapper_stdout, unique, capture_path, aggregate_from_reco
     assert argv[argv.index("--lr-warmup-iters") + 1] == "173"
     assert argv[argv.index("--lr-wsd-decay-iters") + 1] == "3448"
     assert argv[argv.index("--eval-micro-batch-size") + 1] == "1"
-    assert argv[argv.index("--eval-global-batch-size") + 1] == "1"
+    assert argv[argv.index("--eval-global-batch-size") + 1] == ("4" if mode == "eval-val-subset" else "1")
     assert argv[argv.index("--seed") + 1] == str(SEED)
     assert argv[argv.index("--muon-num-ns-steps") + 1] == "5"
     assert "--bf16" in argv
@@ -613,7 +622,7 @@ def main_checked():
         raise RuntimeError(f"Insufficient payload cap remaining for evaluation: {timeout:.1f}s")
     eval_started = time.perf_counter()
     code = run_process(["bash", str(ROOT / "scripts/run_stage3_moe_pretrain.sh"),
-                        "muon_bf16_state_fp32", "eval-full-dev"], env,
+                        "muon_bf16_state_fp32", os.environ.get("HMOE_EVAL_MODE", "eval-full-dev")], env,
                        OUTPUT / "eval-wrapper.stdout.log", OUTPUT / "eval-wrapper.stderr.log", timeout)
     eval_duration = time.perf_counter() - eval_started
     if code != 0:
