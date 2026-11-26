@@ -34,9 +34,11 @@ if [ "${1:-}" = probe ]; then
   if [ "${HMOE_DS:-}" = 1 ]; then
     python3 - "$D/results.jsonl" <<'PY' 2>&1
 import json, sys
-rec = json.loads(open(sys.argv[1]).read().splitlines()[-1])
-print("KEYS", sorted(rec.keys()))
-print("DOWNSTREAM", json.dumps(rec.get("downstream", []))[:1500])
+for i, line in enumerate(open(sys.argv[1]).read().splitlines()):
+    rec = json.loads(line)
+    print("LINE", i, "type", rec.get("record_type"), "status", rec.get("status"), "ds_len", len(rec.get("downstream", [])), "meas_keys", sorted(rec.get("measurement", {}).keys())[:8])
+    if rec.get("downstream"):
+        print("DOWNSTREAM", json.dumps(rec["downstream"])[:1200])
 PY
     exit 0
   fi
