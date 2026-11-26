@@ -649,13 +649,21 @@ def fetch_save(api, iteration):
 
 
 def latest_hf_iteration(api):
-    entries = hfarch.remote_entries(api, HF_REPO, HF_PREFIX)
+    entries = set(hfarch.remote_entries(api, HF_REPO, HF_PREFIX))
     iterations = []
     for path in entries:
         match = re.match(rf"{re.escape(HF_PREFIX)}/iter_(\d+)$", path)
         if match:
             iterations.append(int(match.group(1)))
-    return max(iterations, default=0)
+    # An interrupted upload leaves a checkpoint-manifest.json without the weights; resuming from
+    # such an iteration fails with 404 (2026-11-26, lm3block iter_0002178). Take the newest complete one.
+    for iteration in sorted(iterations, reverse=True):
+        weights = f"{HF_PREFIX}/iter_{iteration:07d}/mp_rank_00/model_optim_rng.pt"
+        manifest = f"{HF_PREFIX}/iter_{iteration:07d}/checkpoint-manifest.json"
+        if weights in entries and manifest in entries:
+            return iteration
+        print(f"HF_FALLBACK incomplete save at iteration {iteration}; skipping", flush=True)
+    return 0
 
 
 def free_space_guard(needed_bytes):
