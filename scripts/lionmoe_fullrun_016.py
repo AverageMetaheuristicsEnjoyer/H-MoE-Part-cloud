@@ -234,7 +234,9 @@ def base_arm_env(unique):
     for key in CLEANUP_KEYS:
         env.pop(key, None)
     env.update({
-        "STAGE3_MOE_LOG_ROOT": str(ARM_NFS / "logs"),
+        "STAGE3_MOE_LOG_ROOT": str(TMP / "logs"),
+        "HMOE_PAYLOAD_LOG_DIR": str(TMP / "payload-logs"),
+        "HF_HOME": str(TMP / "hf"),
         "STAGE3_MOE_CKPT_ROOT": str(CKPT_ROOT),
         "STAGE3_MOE_DATA_CACHE_PATH": str(TMP / "data-cache"),
         "STAGE3_MOE_DATA_ROOT": "/home/jovyan/data/fineweb-edu-gpt2-megatron/data",

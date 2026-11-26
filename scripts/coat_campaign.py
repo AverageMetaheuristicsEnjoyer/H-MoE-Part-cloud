@@ -130,7 +130,10 @@ def inspect():
 
 
 def bounded_payload(script_name, root_variable, marker, timeout_seconds=600):
-    output = Path(os.environ[root_variable])
+    # The shared workspace volume can be driven to 0 bytes by other tenants; HMOE_PAYLOAD_LOG_DIR
+    # lets a run keep its own stdout/stderr on the job-local /tmp instead (content still reaches the
+    # platform job log through the prints at the end of this function).
+    output = Path(os.environ.get('HMOE_PAYLOAD_LOG_DIR') or os.environ[root_variable])
     output.mkdir(parents=True, exist_ok=True)
     progress_path = output / 'payload-progress.jsonl'
     started = time.monotonic()
