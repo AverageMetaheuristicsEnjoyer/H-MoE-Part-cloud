@@ -31,6 +31,10 @@ if [ "${1:-}" = probe ]; then
   for f in partial-error.json eval-wrapper.stderr.log eval-wrapper.stdout.log progress.json result.json; do
     echo "== $f"; tail -40 "$D/$f" 2>&1
   done
+  if [ -n "${HMOE_LS_DIR:-}" ]; then
+    echo "== ls parent"; ls -la --time-style=+%Y-%m-%d_%H:%M "$D" 2>/dev/null | head -14
+    echo "== ls target"; ls -la --time-style=+%Y-%m-%d_%H:%M "$HMOE_LS_DIR" 2>/dev/null | head -14
+  fi
   for d in "$D"/*/; do
     echo "== RUN $d"
     python3 - "$d/results.jsonl" <<'PY' 2>&1
