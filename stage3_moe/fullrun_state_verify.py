@@ -182,7 +182,7 @@ def install():
     dump_dir = os.environ.get("STAGE3_MOE_FULLRUN_DUMP_DIR")
     loaded_path = os.environ.get("STAGE3_MOE_FULLRUN_LOADED_MANIFEST_PATH")
 
-    if dump_enabled and dump_dir and _rank0():
+    if dump_enabled and dump_dir:
         original_save = training.save_checkpoint_and_time
 
         def saving_with_dump(iteration, model, optimizer, scheduler, *args, **kwargs):
@@ -191,22 +191,34 @@ def install():
             # exact iteration/num_flops MCore saves (args.* are stale during the train loop).
             flops = args[0] if args else kwargs.get("num_floating_point_operations_so_far")
             result = original_save(iteration, model, optimizer, scheduler, *args, **kwargs)
+            # Rank test at CALL time: install() can run before torch.distributed is initialised,
+            # where _rank0() is True on every rank (2026-11-27, dp2 lm3block, iter 7986).
+            if not _rank0():
+                return result
             try:
                 manifest = collect_state(model, optimizer, scheduler,
                                          iteration_override=iteration, flops_override=flops)
                 target = Path(dump_dir) / f"iter_{int(iteration):07d}" / "state-manifest.json"
                 target.parent.mkdir(parents=True, exist_ok=True)
-                tmp = target.with_suffix(".tmp")
+                tmp = target.with_name(f"state-manifest.{os.getpid()}.tmp")
                 with tmp.open("w") as stream:
                     stream.write(json.dumps(manifest, sort_keys=True) + "\n")
                     stream.flush()
                     os.fsync(stream.fileno())
-                os.replace(tmp, target)
+                try:
+                    os.replace(tmp, target)
+                except FileNotFoundError:
+                    if not target.exists():
+                        raise
+                    print(f"FULLRUN_STATE_DUMP_RACE iteration={iteration} target={target}", flush=True)
                 print(f"FULLRUN_STATE_DUMP iteration={iteration} path={target} "
                       f"counts={manifest['counts']}", flush=True)
             except Exception as error:
+                # The checkpoint itself is already written; a telemetry manifest must not kill a
+                # multi-hour segment unless the operator asks for strict mode.
                 print(f"FULLRUN_STATE_DUMP_ERROR {type(error).__name__}: {error}", flush=True)
-                raise
+                if os.environ.get("STAGE3_MOE_FULLRUN_STATE_DUMP_STRICT") == "1":
+                    raise
             return result
 
         training.save_checkpoint_and_time = saving_with_dump
