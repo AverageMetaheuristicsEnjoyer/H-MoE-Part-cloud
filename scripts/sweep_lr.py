@@ -44,7 +44,9 @@ def main():
         "adamw_lr": lr, "muon_lr": BASE_LR * muon,
         "muon_scale_env": muon / adam,
     }, sort_keys=True), flush=True)
-    code = subprocess.call(["bash", "scripts/run_stage3_moe_pretrain.sh", "full"], env=env)
+    mode = os.environ.get("SWEEP_MODE", "full")
+    print(f"SWEEP_LAUNCHER_MODE={mode}", flush=True)
+    code = subprocess.call(["bash", "scripts/run_stage3_moe_pretrain.sh", mode], env=env)
     logs = sorted(log_root.rglob("train-*.log"), key=lambda path: path.stat().st_mtime)
     train_log = logs[-1] if logs else None
     iterations, validations = [], []
