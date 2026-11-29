@@ -33,6 +33,25 @@ def is_swiglu_fc1_weight(param: torch.Tensor, name: str) -> bool:
 
 
 class SplitSwiGLUTensorParallelMuon(TensorParallelMuon):
+    def step(self, closure=None):
+        """Optional per-optimizer LR multiplier for learning-rate sweeps.
+
+        STAGE3_MOE_MUON_LR_SCALE (default 1.0) multiplies this optimizer's group lr for the duration
+        of one step only, so the LR scheduler keeps writing the unscaled value. At 1.0 the code path
+        and the arithmetic are identical to the parent's step().
+        """
+        scale = float(os.environ.get("STAGE3_MOE_MUON_LR_SCALE", "1") or "1")
+        if scale == 1.0:
+            return super().step(closure)
+        saved = [group["lr"] for group in self.param_groups]
+        try:
+            for group in self.param_groups:
+                group["lr"] = group["lr"] * scale
+            return super().step(closure)
+        finally:
+            for group, lr in zip(self.param_groups, saved):
+                group["lr"] = lr
+
     def orthogonalize(
         self, p: torch.Tensor, grad: torch.Tensor, **kwargs: Any
     ) -> torch.Tensor:
