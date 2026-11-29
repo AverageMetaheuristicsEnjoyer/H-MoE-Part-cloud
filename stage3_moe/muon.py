@@ -43,6 +43,11 @@ class SplitSwiGLUTensorParallelMuon(TensorParallelMuon):
         scale = float(os.environ.get("STAGE3_MOE_MUON_LR_SCALE", "1") or "1")
         if scale == 1.0:
             return super().step(closure)
+        if not getattr(self, "_stage3_muon_scale_reported", False):
+            self._stage3_muon_scale_reported = True
+            base = [group["lr"] for group in self.param_groups]
+            print(f"MUON_LR_SCALE_APPLIED scale={scale:.17g} base_lr={base[0]:.6g} "
+                  f"effective_lr={base[0] * scale:.6g} groups={len(base)}", flush=True)
         saved = [group["lr"] for group in self.param_groups]
         try:
             for group in self.param_groups:
