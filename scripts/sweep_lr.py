@@ -38,6 +38,11 @@ def main():
         "STAGE3_MOE_LOG_ROOT": str(log_root),
         "STAGE3_MOE_EVAL_INTERVAL": os.environ.get("SWEEP_EVAL_INTERVAL", "1000"),
         "STAGE3_MOE_SEED": os.environ.get("SWEEP_SEED", "1234"),
+        "STAGE3_MOE_RUN_SUFFIX": tag,
+        # Keep every byte this run writes on the pod's own disk; the shared volumes are other
+        # tenants' playground and the corpus index must never land next to the corpus itself.
+        "STAGE3_MOE_CKPT_ROOT": f"/tmp/ckpt-{tag}",
+        "STAGE3_MOE_DATA_CACHE_PATH": "/tmp/data-cache",
     })
     print("SWEEP_CONFIG " + json.dumps({
         "tag": tag, "base_lr": BASE_LR, "adam_scale": adam, "muon_scale": muon,
@@ -46,7 +51,8 @@ def main():
     }, sort_keys=True), flush=True)
     mode = os.environ.get("SWEEP_MODE", "full")
     print(f"SWEEP_LAUNCHER_MODE={mode}", flush=True)
-    code = subprocess.call(["bash", "scripts/run_stage3_moe_pretrain.sh", mode], env=env)
+    code = subprocess.call(
+        ["bash", "scripts/run_stage3_moe_pretrain.sh", "muon_bf16_state_fp32", mode], env=env)
     logs = sorted(log_root.rglob("train-*.log"), key=lambda path: path.stat().st_mtime)
     train_log = logs[-1] if logs else None
     iterations, validations = [], []
