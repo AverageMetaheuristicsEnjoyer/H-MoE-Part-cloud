@@ -330,9 +330,11 @@ def _comparison(arm, argv):
     computed_match_key = hashlib.sha256(
         "\0".join(_normalized_match_argv(argv, arm)).encode()
     ).hexdigest()
+    recipe = argv[argv.index("--fp8-recipe") + 1] if "--fp8-recipe" in argv else "delayed"
+    fp8_format = argv[argv.index("--fp8-format") + 1] if "--fp8-format" in argv else "hybrid"
     return {
         "optimizer": "muon" if arm.startswith("muon_") else "adamw",
-        "gemm_mode": "fp8_delayed_hybrid" if "_fp8gemm_" in arm else "bf16",
+        "gemm_mode": f"fp8_{recipe}_{fp8_format}" if "_fp8gemm_" in arm else "bf16",
         "optimizer_state_mode": "fp8_hybrid" if arm.endswith("_state_fp8") else "fp32",
         "match_key_sha256": os.environ.get(
             "STAGE3_MOE_MATCH_KEY_SHA256", computed_match_key
@@ -372,6 +374,7 @@ def _environment():
         "driver": os.environ.get("STAGE3_MOE_DRIVER", "not-reported"),
         "cublaslt": _cublaslt_version(),
         "triton": _version("triton"),
+        "mxfp8_triton": os.environ.get("STAGE3_MOE_MXFP8_TRITON") == "1",
         "transformer_engine": _version("transformer-engine"),
         "megatron_core": f"source@{mcore_commit}",
         "emerging_optimizers": (

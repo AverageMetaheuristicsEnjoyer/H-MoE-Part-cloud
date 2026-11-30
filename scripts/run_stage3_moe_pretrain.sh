@@ -19,6 +19,14 @@ arm=${1:?usage: run_stage3_moe_pretrain.sh ARM MODE}
 mode=${2:?usage: run_stage3_moe_pretrain.sh ARM MODE}
 root=$(cd "$(dirname "$0")/.." && pwd)
 source "$root/configs/stage3-moe-1p029b.sh"
+export NVTE_FP8_BLOCK_SCALING_FP32_SCALES=1
+
+# Delayed hybrid remains the default of the original arms. MXFP8 is opt-in:
+# STAGE3_MOE_FP8_COMPUTE_ARGS="--fp8-format hybrid --fp8-recipe mxfp8".
+fp8_compute=(--fp8-format hybrid --fp8-recipe delayed)
+if [[ -n ${STAGE3_MOE_FP8_COMPUTE_ARGS:-} ]]; then
+  read -ra fp8_compute <<<"$STAGE3_MOE_FP8_COMPUTE_ARGS"
+fi
 
 # --- budget, in steps of 208 x 2048 = 425,984 loss tokens ---
 full_iters=17242          # 7,344,816,128 tokens = 1C for this MoE
@@ -44,8 +52,8 @@ case "$arm" in
   adamw_bf16_state_fp8)  optimizer=adam; state_precision=fp8;  compute=() ;;
   muon_bf16_state_fp32)  optimizer=muon; state_precision=fp32; compute=() ;;
   muon_bf16_state_fp8)   optimizer=muon; state_precision=fp8;  compute=() ;;
-  adamw_fp8gemm_state_fp32) optimizer=adam; state_precision=fp32; compute=(--fp8-format hybrid --fp8-recipe delayed) ;;
-  muon_fp8gemm_state_fp32)  optimizer=muon; state_precision=fp32; compute=(--fp8-format hybrid --fp8-recipe delayed) ;;
+  adamw_fp8gemm_state_fp32) optimizer=adam; state_precision=fp32; compute=("${fp8_compute[@]}") ;;
+  muon_fp8gemm_state_fp32)  optimizer=muon; state_precision=fp32; compute=("${fp8_compute[@]}") ;;
   *) echo "unknown arm: $arm" >&2; exit 2 ;;
 esac
 probe_warmup=20
@@ -133,6 +141,17 @@ case "$mode" in
     load_args=(--load "$smoke_dir")
     probe_warmup=5
     probe_measure=10
+    ;;
+  mxfp8-smoke)
+    # Two real training steps, no checkpoint traffic and no final validation/test.
+    train_iters=2
+    target_iters=$full_iters
+    decay_iters=$full_decay_iters
+    save_args=()
+    load_args=()
+    probe_warmup=1
+    probe_measure=1
+    export STAGE3_MOE_EVAL_ITERS=${STAGE3_MOE_EVAL_ITERS:-0}
     ;;
   bench)
     # Throughput and peak memory only. No checkpoint traffic, so an NFS write never
@@ -490,6 +509,7 @@ export STAGE3_MOE_GPU_CLEAN_BEFORE=1 STAGE3_MOE_GPU_CLEAN_DURING=1 STAGE3_MOE_GP
 echo "ARM=$arm MODE=$mode GPUS=$gpu_count micro_batch=$micro_batch global_batch=$global_batch"
 echo "DATA train=$train_data_prefix valid=$valid_data_prefix test=$test_data_prefix"
 echo "FP8_DEQUANT_CHUNK=${STAGE3_MOE_FP8_DEQUANT_CHUNK:-0} (0 = every state in FP32 at once)"
+echo "FP8_COMPUTE_ARGS=${compute[*]:-} BACKEND=${STAGE3_MOE_FP8_BACKEND:-auto} MXFP8_TRITON=${STAGE3_MOE_MXFP8_TRITON:-0}"
 echo "SCHEDULE target_iters=$target_iters decay_iters=$decay_iters warmup=$warmup_iters train_iters=$train_iters"
 echo "CKPT save=${save_args[*]} load=${load_args[*]}"
 

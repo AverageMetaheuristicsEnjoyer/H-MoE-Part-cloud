@@ -1,4 +1,5 @@
 import argparse
+import os
 import runpy
 import sys
 import time
@@ -86,10 +87,15 @@ def validate_axis(arm, state_precision, argv, warmup_steps, measure_steps):
     compute_fp8 = "_fp8gemm_" in arm
     has_fp8 = "--fp8-format" in argv or "--fp8-recipe" in argv
     if compute_fp8:
-        if option_value(argv, "--fp8-format") != "hybrid":
-            raise ValueError("FP8 GEMM arms require --fp8-format hybrid")
-        if option_value(argv, "--fp8-recipe") != "delayed":
-            raise ValueError("FP8 GEMM arms require --fp8-recipe delayed")
+        if option_value(argv, "--fp8-format") not in ("hybrid", "e4m3"):
+            raise ValueError("FP8 GEMM arms require --fp8-format hybrid or e4m3")
+        if option_value(argv, "--fp8-recipe") not in ("delayed", "tensorwise", "blockwise", "mxfp8"):
+            raise ValueError("FP8 GEMM arms require --fp8-recipe delayed, tensorwise, blockwise or mxfp8")
+        if option_value(argv, "--fp8-recipe") == "mxfp8":
+            from stage3_moe.fp8_gemm import emulated
+
+            if not emulated():
+                raise ValueError("mxfp8 has no native H100 path (TE needs sm100); set STAGE3_MOE_FP8_BACKEND=emulated")
     elif has_fp8:
         raise ValueError("BF16-GEMM arms must not pass FP8 compute flags")
     if "--use-distributed-optimizer" in argv:
@@ -127,6 +133,17 @@ def main():
         stage3_args.stage3_warmup_steps,
         stage3_args.stage3_measure_steps,
     )
+    # With emulation MCore builds without TE FP8; the MoE-specific wrapper applies
+    # the same operand recipe to ordinary and grouped TE linears below.
+    probe_argv = mcore_argv
+    te_recipe = None
+    if "_fp8gemm_" in stage3_args.stage3_arm:
+        from stage3_moe.fp8_gemm import emulated
+
+        if emulated():
+            from stage3_moe.te_fp8_emulation import recipe_from_argv
+
+            mcore_argv, te_recipe = recipe_from_argv(mcore_argv)
     sys.argv = mcore_argv
 
     state_fp8 = stage3_args.stage3_arm.endswith("_state_fp8")
@@ -147,9 +164,22 @@ def main():
         warmup_steps=stage3_args.stage3_warmup_steps,
         measured_steps=stage3_args.stage3_measure_steps,
         program_start=PROGRAM_START,
-        argv=mcore_argv,
+        argv=probe_argv,
     )
     install_memory_audit()
+    if te_recipe is not None:
+        import megatron.training.training as training
+
+        previous_te_setup = training.setup_model_and_optimizer
+
+        def setup_with_te_emulation(*args, **kwargs):
+            models, optimizer, scheduler = previous_te_setup(*args, **kwargs)
+            from stage3_moe.te_fp8_emulation import install as install_te_emulation
+
+            install_te_emulation(models, te_recipe)
+            return models, optimizer, scheduler
+
+        training.setup_model_and_optimizer = setup_with_te_emulation
     if stage3_args.stage3_routing_audit_path:
         from stage3_moe.routing_audit import install as install_routing_audit
 
