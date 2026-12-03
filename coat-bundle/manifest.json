@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-mobe-recon-pilot01",
-  "payload_sha256": "2404a87332d4c00611316a5fe97b6e3adbb14c8cb48bf07fcf0b58d192244ec3",
+  "bundle_id": "tflm-mobe-full01",
+  "payload_sha256": "2294e5fd9671adab4509c2d03ffefcd6913c167e544ce95a3ed066a604f93813",
   "ready": [
     "run"
   ]
