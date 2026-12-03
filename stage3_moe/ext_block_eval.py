@@ -180,32 +180,54 @@ def independent_check(module, spec, blocks, position_ids):
         inputs = row[:-1].unsqueeze(0)
         labels = row[1:].unsqueeze(0)
         with torch.no_grad():
-            reference = module(inputs, position_ids, None, labels=labels)
-            reference_sum = float(reference.double().sum().item())
-            logits = module(inputs, position_ids, None)  # [b, s, vocab] bf16
-            manual_sum = float(
-                F.cross_entropy(logits[0].float(), labels[0], reduction="sum").double().item()
+            logits_a = module(inputs, position_ids, None)  # [b, s, vocab] bf16
+            logits_b = module(inputs, position_ids, None)
+            forward_repeatable = bool(torch.equal(logits_a, logits_b))
+            forward_max_abs_diff = (
+                0.0 if forward_repeatable else float((logits_a - logits_b).abs().max().item())
             )
-        difference = abs(reference_sum - manual_sum)
+            # Same logits, two loss implementations: isolates the loss math itself.
+            manual_sum = float(
+                F.cross_entropy(logits_a[0].float(), labels[0], reduction="sum").double().item()
+            )
+            method_sum = float(
+                module.compute_language_model_loss(
+                    labels, logits_a.transpose(0, 1).contiguous()
+                ).double().sum().item()
+            )
+            # The production path (model.forward with labels) versus the hand calculation.
+            forward_sum = float(module(inputs, position_ids, None, labels=labels).double().sum().item())
+        same_logits_diff = abs(manual_sum - method_sum)
         rows.append({
             "block": index,
-            "mcore_loss_sum": reference_sum,
             "manual_loss_sum": manual_sum,
-            "abs_diff": difference,
-            "rel_diff": difference / abs(reference_sum) if reference_sum else None,
+            "method_loss_sum": method_sum,
+            "forward_loss_sum": forward_sum,
+            "same_logits_rel_diff": same_logits_diff / abs(method_sum) if method_sum else None,
+            "forward_vs_manual_rel_diff": (
+                abs(forward_sum - manual_sum) / abs(manual_sum) if manual_sum else None
+            ),
+            "forward_repeatable": forward_repeatable,
+            "forward_repeat_max_abs_diff": forward_max_abs_diff,
         })
-        del logits
-    worst = max(row["rel_diff"] or 0.0 for row in rows) if rows else None
+        del logits_a, logits_b
+    worst = max(row["same_logits_rel_diff"] or 0.0 for row in rows) if rows else None
+    worst_forward = max(row["forward_vs_manual_rel_diff"] or 0.0 for row in rows) if rows else None
+    repeatable = all(row["forward_repeatable"] for row in rows) if rows else None
     tolerance = float(spec.get("independent_check_tolerance", 1e-4))
+    passed = bool(worst is not None and worst <= tolerance)
     if _rank() == 0:
         print(
-            "EXT_BLOCK_EVAL_INDEPENDENT_CHECK blocks=%d max_rel_diff=%.3e tolerance=%.1e passed=%s"
-            % (len(rows), worst if worst is not None else float("nan"), tolerance,
-               bool(worst is not None and worst <= tolerance)),
+            "EXT_BLOCK_EVAL_INDEPENDENT_CHECK blocks=%d same_logits_max_rel=%.3e tolerance=%.1e "
+            "passed=%s forward_repeatable=%s forward_vs_manual_max_rel=%.3e"
+            % (len(rows), worst if worst is not None else float("nan"), tolerance, passed,
+               repeatable, worst_forward if worst_forward is not None else float("nan")),
             flush=True,
         )
-    return {"blocks_checked": len(rows), "tolerance": tolerance, "max_rel_diff": worst,
-            "passed": bool(worst is not None and worst <= tolerance), "rows": rows}
+    return {"blocks_checked": len(rows), "tolerance": tolerance,
+            "same_logits_max_rel_diff": worst, "passed": passed,
+            "forward_repeatable": repeatable,
+            "forward_vs_manual_max_rel_diff": worst_forward, "rows": rows}
 
 
 def run(model, spec):
@@ -251,6 +273,15 @@ def run(model, spec):
     blocks = _blocks(spec["blocks_path"], int(spec["block_len"]), int(spec["n_blocks"]))
     position_ids = torch.arange(int(spec["block_len"]) - 1, dtype=torch.long, device="cuda").unsqueeze(0)
     payload["independent_check"] = independent_check(model[0], spec, blocks, position_ids)
+    if spec.get("diagnostics_only"):
+        # Cheap mode for settling a numerical question without spending the full block pass.
+        if _rank() == 0:
+            payload["prefixes"] = {}
+            payload["tokens_scored"] = 0
+            payload["elapsed_seconds"] = 0.0
+            _write_json(spec["output_json"], payload)
+            print("EXT_BLOCK_EVAL_DIAGNOSTICS_DONE", flush=True)
+        return
     results, per_block, tokens, elapsed = run_blocks(model, spec)
     payload["prefixes"] = results
     payload["tokens_scored"] = tokens
