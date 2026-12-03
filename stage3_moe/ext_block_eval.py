@@ -31,6 +31,15 @@ from pathlib import Path
 SPEC_VERSION = 1
 
 
+def _rank():
+    """Global rank, so only rank 0 writes files or speaks for the run."""
+    import torch
+
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        return torch.distributed.get_rank()
+    return 0
+
+
 def _sha256(path):
     import hashlib
 
@@ -102,13 +111,16 @@ def run_blocks(model, spec):
     tokens = 0
     started = time.monotonic()
     progress_every = max(256, int(spec.get("progress_every", 1024)))
-    print(
-        "EXT_BLOCK_EVAL_START blocks=%d block_len=%d predictions_per_block=%d prefixes=%s "
-        "cuda=%s iteration=%s"
-        % (n_blocks, block_len, predictions, sorted(prefixes),
-           torch.cuda.get_device_name(0), args.iteration),
-        flush=True,
-    )
+    rank = _rank()
+    if rank == 0:
+        print(
+            "EXT_BLOCK_EVAL_START blocks=%d block_len=%d predictions_per_block=%d prefixes=%s "
+            "cuda=%s iteration=%s world=%d"
+            % (n_blocks, block_len, predictions, sorted(prefixes),
+               torch.cuda.get_device_name(0), args.iteration,
+               torch.distributed.get_world_size() if torch.distributed.is_initialized() else 1),
+            flush=True,
+        )
     with torch.no_grad():
         for index in range(n_blocks):
             row = torch.from_numpy(np.array(blocks[index], dtype="int64")).cuda()
@@ -131,7 +143,7 @@ def run_blocks(model, spec):
                     "loss_sum": loss_sum,
                     "loss": loss_sum / tokens,
                 }
-            if done % progress_every == 0 or done == n_blocks:
+            if rank == 0 and (done % progress_every == 0 or done == n_blocks):
                 elapsed = time.monotonic() - started
                 rate = tokens / elapsed if elapsed else 0.0
                 print(
@@ -185,12 +197,13 @@ def independent_check(module, spec, blocks, position_ids):
         del logits
     worst = max(row["rel_diff"] or 0.0 for row in rows) if rows else None
     tolerance = float(spec.get("independent_check_tolerance", 1e-4))
-    print(
-        "EXT_BLOCK_EVAL_INDEPENDENT_CHECK blocks=%d max_rel_diff=%.3e tolerance=%.1e passed=%s"
-        % (len(rows), worst if worst is not None else float("nan"), tolerance,
-           bool(worst is not None and worst <= tolerance)),
-        flush=True,
-    )
+    if _rank() == 0:
+        print(
+            "EXT_BLOCK_EVAL_INDEPENDENT_CHECK blocks=%d max_rel_diff=%.3e tolerance=%.1e passed=%s"
+            % (len(rows), worst if worst is not None else float("nan"), tolerance,
+               bool(worst is not None and worst <= tolerance)),
+            flush=True,
+        )
     return {"blocks_checked": len(rows), "tolerance": tolerance, "max_rel_diff": worst,
             "passed": bool(worst is not None and worst <= tolerance), "rows": rows}
 
@@ -243,6 +256,10 @@ def run(model, spec):
     payload["tokens_scored"] = tokens
     payload["elapsed_seconds"] = round(elapsed, 3)
     payload["tokens_per_second"] = round(tokens / elapsed, 1) if elapsed else None
+    if _rank() != 0:
+        # Every rank runs the loop (identical inputs, no cross-rank collective in this path);
+        # only rank 0 owns the artifacts and the summary line.
+        return
     _write_json(spec["output_json"], payload)
     if spec.get("per_block_json"):
         _write_json(
@@ -298,7 +315,8 @@ def install(spec_path):
             sys.stdout.flush()
             sys.stderr.flush()
             os._exit(1)
-        print("EXT_BLOCK_EVAL_DONE exiting before any training/validation step", flush=True)
+        if _rank() == 0:
+            print("EXT_BLOCK_EVAL_DONE exiting before any training/validation step", flush=True)
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)

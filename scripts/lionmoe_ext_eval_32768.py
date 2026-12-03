@@ -465,10 +465,18 @@ def stage_checkpoint(tag, fetched, work):
 
 
 def run_launcher(tag, spec_path, work, timeout):
+    # One GPU is enough (the loop is a batch-of-one forward pass); two GPUs only make sense when
+    # the 1-GPU flavor is starved. MCore requires global_batch % (micro_batch * dp) == 0, and the
+    # launcher pins global_batch to 208, so the micro batch has to follow the rank count.
+    nproc = int(os.environ.get("EXT_EVAL_NPROC", "1"))
+    micro = int(os.environ.get("EXT_EVAL_MICRO_BATCH", str(max(1, 16 // nproc))))
+    if 208 % (micro * nproc) != 0:
+        raise RuntimeError("micro_batch %d x dp %d does not divide the global batch 208"
+                           % (micro, nproc))
     env = os.environ.copy()
     env.update({
-        "STAGE3_MOE_NPROC": "1",
-        "STAGE3_MOE_MICRO_BATCH": os.environ.get("EXT_EVAL_MICRO_BATCH", "16"),
+        "STAGE3_MOE_NPROC": str(nproc),
+        "STAGE3_MOE_MICRO_BATCH": str(micro),
         "STAGE3_MOE_EVAL_LOAD": str(Path(work) / "eval-load"),
         "STAGE3_MOE_EXT_BLOCK_EVAL": str(spec_path),
         "STAGE3_MOE_CKPT_ROOT": str(Path(work) / "ckpt"),
@@ -484,7 +492,7 @@ def run_launcher(tag, spec_path, work, timeout):
                "muon_bf16_state_fp32", "eval-ext-blocks"]
     log_path = Path(work) / ("launcher-%s.log" % tag)
     started = time.monotonic()
-    log("EXT_EVAL_LAUNCH %s" % " ".join(command))
+    log("EXT_EVAL_LAUNCH nproc=%d micro_batch=%d %s" % (nproc, micro, " ".join(command)))
     with log_path.open("w") as stream:
         process = subprocess.Popen(command, cwd=str(ROOT), env=env, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, bufsize=1)
@@ -566,6 +574,7 @@ def evaluate(tag, repeat=False):
     timeout = int(os.environ.get("EXT_EVAL_LAUNCH_TIMEOUT", "14400"))
     run_info = run_launcher(name, spec_path, work, timeout)
     summary["launcher"] = {key: run_info[key] for key in ("exit_code", "log", "seconds")}
+    summary["launcher"]["nproc"] = int(os.environ.get("EXT_EVAL_NPROC", "1"))
 
     metrics_path = work / "metrics.json"
     if not metrics_path.is_file():
