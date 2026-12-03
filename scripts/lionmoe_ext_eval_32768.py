@@ -563,6 +563,8 @@ def evaluate(tag, repeat=False):
         # cross-checked against the MCore loss path; see stage3_moe/ext_block_eval.py.
         "independent_check_blocks": int(os.environ.get("EXT_EVAL_CHECK_BLOCKS", "8")),
         "independent_check_tolerance": float(os.environ.get("EXT_EVAL_CHECK_TOL", "1e-4")),
+        # Settle a numerical question (loss math vs forward repeatability) without the full pass.
+        "diagnostics_only": os.environ.get("EXT_EVAL_DIAGNOSTICS", "0") == "1",
         "output_json": str(work / "metrics.json"),
         "per_block_json": str(work / "per-block.json"),
         "manifest_sha256": info.get("sha256"),
