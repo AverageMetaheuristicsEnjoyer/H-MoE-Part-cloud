@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stage 3 MoE matched pretraining, WSD trunk-and-branch.
 #
-#   run_stage3_moe_pretrain.sh ARM trunk|decay-1p2b|lr-sweep|smoke|resume-gate|stability|lr-screen|routing-calibration|routing-calibration-2254|bench|resume-bench|resume-replay|time-match|time-match-smoke|extension-decay-control|original-data-plateau-control|corrected-time-match|time-match-stretched-decay|schedule-tail|schedule-tail-smoke|full-lean|eval-lm-fixed|eval-full-dev|eval-routing-fixed|eval-downstream
+#   run_stage3_moe_pretrain.sh ARM trunk|decay-1p2b|lr-sweep|smoke|resume-gate|stability|lr-screen|routing-calibration|routing-calibration-2254|bench|resume-bench|resume-replay|time-match|time-match-smoke|extension-decay-control|original-data-plateau-control|corrected-time-match|time-match-stretched-decay|schedule-tail|schedule-tail-smoke|full-lean|eval-lm-fixed|eval-full-dev|eval-ext-blocks|eval-routing-fixed|eval-downstream
 #
 # smoke exercises save and resume; bench measures throughput and peak memory with no
 # checkpoint traffic; resume-bench does the same from the trunk branch point, so the
@@ -555,6 +555,23 @@ case "$mode" in
     probe_warmup=0
     probe_measure=1
     eval_args=(--full-validation --eval-micro-batch-size 1 --eval-global-batch-size 1)
+    ;;
+  eval-ext-blocks)
+    # Extended-validation block evaluation (2026-12-03). A dedicated 1,025-token block file is
+    # scored block by block with 1,024 next-token predictions each, at cumulative prefixes
+    # 1024/2048/4096/8192/16384/32768 blocks (stage3_moe/ext_block_eval.py, installed through
+    # STAGE3_MOE_EXT_BLOCK_EVAL). MCore's own valid/test evaluation does not run: the block loop
+    # writes its metrics JSON and exits. train_iters equals the endpoint iteration, so even if the
+    # hook were missing no update could run; --no-load-optim/--no-load-rng keep it a model-only load.
+    train_iters=$full_iters
+    target_iters=$full_iters
+    decay_iters=$full_decay_iters
+    eval_load=${STAGE3_MOE_EVAL_LOAD:?set STAGE3_MOE_EVAL_LOAD to the checkpoint directory}
+    save_args=()
+    load_args=(--load "$eval_load" --no-load-optim --no-load-rng
+               --override-opt_param-scheduler)
+    probe_warmup=0
+    probe_measure=1
     ;;
   eval-val-subset)
     # Matched-protocol per-sample capture of the SAME validation sequence set the training

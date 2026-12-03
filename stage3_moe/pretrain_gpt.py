@@ -402,6 +402,13 @@ def main():
         probe.protocol_kind = "evaluation"
         from stage3_moe.full_dev_capture import install as install_full_dev_capture
         install_full_dev_capture(os.environ["STAGE3_MOE_FULL_DEV_CAPTURE_PATH"])
+    if os.environ.get("STAGE3_MOE_EXT_BLOCK_EVAL"):
+        # Extended-validation block evaluation (2026-12-03): score a raw 1,025-token block file at
+        # cumulative prefixes straight after MCore loads the weights-only checkpoint. The hook owns
+        # the process from then on -- it writes its metrics JSON and exits before any training or
+        # validation step -- so nothing downstream of setup_model_and_optimizer runs.
+        from stage3_moe.ext_block_eval import install as install_ext_block_eval
+        install_ext_block_eval(os.environ["STAGE3_MOE_EXT_BLOCK_EVAL"])
     if (os.environ.get("STAGE3_MOE_FULLRUN_STATE_DUMP") == "1"
             or os.environ.get("STAGE3_MOE_FULLRUN_VERIFY_MANIFEST")
             or os.environ.get("STAGE3_MOE_FULLRUN_LOADED_MANIFEST_PATH")):

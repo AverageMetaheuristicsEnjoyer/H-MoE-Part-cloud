@@ -1,0 +1,563 @@
+"""Driver for the extended (32,768-block) FineWeb-Edu validation eval -- 2026-12-03.
+
+Protocol (colleague's file, /workspace-SR006.nfs3/dimativator/fineweb-validation-32768-20261125):
+  32,768 independent 1,025-token GPT-2 blocks = 33,587,200 tokens = 67,174,400 bytes uint16;
+  the first 1,024 blocks are the original validation in its original order, the remaining
+  31,744 are 248 deterministically selected groups of 128 blocks, also laid out consecutively;
+  a prefix N in {1024, 2048, 4096, 8192, 16384, 32768} is the mean loss over the first N blocks.
+
+Modes (EXT_EVAL_MODE, or argv[1]):
+  probe            verify the block file against manifest.json, compare its first blocks with
+                   the development token stream used by eval-full-dev, and report volumes,
+                   HF prefix contents and the runtime image. No GPU work.
+  eval <tag>       fetch that checkpoint's weights-only export from HF, verify it before use,
+                   stage it as an MCore checkpoint directory, run the launcher mode
+                   eval-ext-blocks (stage3_moe/ext_block_eval.py), and publish the metrics JSON.
+
+Nothing here changes the model, the data or the metric: the checkpoint is loaded by MCore's
+own setup_model_and_optimizer with --no-load-optim --no-load-rng, and the loss is MCore's own
+compute_language_model_loss. Checkpoints are never re-uploaded; only metrics JSON is written.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+HF_REPO = "AverageMetaheuristicsEnjoyer/hmoe-stage3-checkpoints"
+EXPECTED_BLOCKS = 32768
+BLOCK_LEN = 1025
+EXPECTED_BYTES = EXPECTED_BLOCKS * BLOCK_LEN * 2
+BLOCKS_PATH = os.environ.get(
+    "EXT_EVAL_BLOCKS",
+    "/workspace-SR006.nfs3/dimativator/fineweb-validation-32768-20261125/validation.uint16",
+)
+PREFIXES = [1024, 2048, 4096, 8192, 16384, 32768]
+ITERATION = 17242
+
+# weights-only exports: 2,058,807,512 B each (REPORT-fullrun-016.md). The October control is the
+# archived single-file endpoint that baseline-eval-030 re-evaluated (same repo, stage4/).
+CHECKPOINTS = {
+    "lm5r50ec": {
+        "kind": "dir",
+        "prefix": "fullrun-016/lm5r50ec/final-17242-weights",
+        "bytes": 2058807512,
+        "label": "EnergyCal R50 (lm5r50ec) -- fullrun-016 from-scratch endpoint, iteration 17242",
+    },
+    "lmlinrevr50": {
+        "kind": "dir",
+        "prefix": "fullrun-016/lmlinrevr50/final-17242-weights",
+        "bytes": 2058807512,
+        "label": "lmlinrev R50 (lmlinrevr50) -- fullrun-016 from-scratch endpoint, iteration 17242",
+    },
+    "lm3block": {
+        "kind": "dir",
+        "prefix": "fullrun-016/lm3block/final-17242-weights",
+        "bytes": 2058807512,
+        "label": "3-block R50 (lm3block) -- fullrun-016 from-scratch endpoint, iteration 17242",
+    },
+    "october-r50": {
+        "kind": "file",
+        "filename": "stage4/muon-ctrl-lm5r50-iter0017242-model.pt",
+        "bytes": 2058827231,
+        "sha256": "a90d286c10aac5ce91769f789b6c48c6a9f1d284356ddb4fd340844714fa6ab0",
+        "label": "October plain R50 control (muon-ctrl-lm5r50) -- the endpoint baseline-eval-030 re-evaluated",
+    },
+}
+# Published eval-full-dev numbers (same evaluator, 3,906 x 2,048-token development sequences,
+# 7,999,488 valid tokens) used only as the sanity reference in the notes.
+FULL_DEV_REFERENCE = {"october-r50": 2.619291, "lm5r50ec": 2.622853,
+                      "lmlinrevr50": 2.643845, "lm3block": 2.622100}
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def sha256(path):
+    import hashlib
+
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w") as stream:
+        stream.write(json.dumps(value, indent=2, sort_keys=True) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(tmp, path)
+
+
+def out_root():
+    """Durable-enough place for the metrics JSON; NFS first, home second."""
+    candidates = [
+        os.environ.get("EXT_EVAL_OUT_ROOT", "/workspace-SR006.nfs3/hmoe-lionmoe-20261203-ext-eval"),
+        str(Path.home() / "hmoe-ext-eval"),
+    ]
+    for candidate in candidates:
+        try:
+            Path(candidate).mkdir(parents=True, exist_ok=True)
+            probe = Path(candidate) / ".write-test"
+            probe.write_text("ok")
+            probe.unlink()
+            return Path(candidate)
+        except OSError as error:
+            log("EXT_EVAL_OUT_ROOT_UNAVAILABLE %s (%s)" % (candidate, error))
+    raise RuntimeError("no writable output root")
+
+
+def read_manifest(path):
+    path = Path(path)
+    if not path.is_file():
+        return None, "missing"
+    try:
+        return json.loads(path.read_text()), "parsed"
+    except Exception as error:  # keep the raw text, it is still evidence
+        return {"raw": path.read_text()[:4000]}, "unparsed: %s" % error
+
+
+def check_blocks(path, manifest):
+    """Size/shape checks that must pass before any loss is reported."""
+    path = Path(path)
+    info = {"path": str(path), "exists": path.is_file()}
+    if not path.is_file():
+        return info, False
+    stat = path.stat()
+    info.update({"bytes": stat.st_size, "expected_bytes": EXPECTED_BYTES,
+                 "mtime": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
+                 "sha256": sha256(path)})
+    size = stat.st_size
+    checks = {"bytes": size == EXPECTED_BYTES}
+    if isinstance(manifest, dict):
+        declared_blocks = None
+        for key in ("blocks", "n_blocks", "num_blocks", "block_count"):
+            if key in manifest:
+                declared_blocks = manifest[key]
+                break
+        if declared_blocks is not None:
+            checks["manifest_blocks"] = int(declared_blocks) == EXPECTED_BLOCKS
+            info["manifest_blocks"] = declared_blocks
+        for key in ("block_len", "block_length", "block_size"):
+            if key in manifest:
+                checks["manifest_block_len"] = int(manifest[key]) == BLOCK_LEN
+                info["manifest_block_len"] = manifest[key]
+        for key in ("bytes", "file_bytes", "size_bytes", "total_bytes"):
+            if key in manifest:
+                checks["manifest_bytes"] = int(manifest[key]) == EXPECTED_BYTES
+                info["manifest_bytes_declared"] = manifest[key]
+        for key in ("tokens", "num_tokens", "total_tokens"):
+            if key in manifest:
+                checks["manifest_tokens"] = int(manifest[key]) == EXPECTED_BLOCKS * BLOCK_LEN
+                info["manifest_tokens"] = manifest[key]
+        for key in ("sha256", "file_sha256", "digest"):
+            if isinstance(manifest.get(key), str) and len(manifest[key]) == 64:
+                checks["manifest_sha256"] = manifest[key].lower() == info["sha256"]
+                info["manifest_sha256"] = manifest[key]
+    info["checks"] = checks
+    return info, all(checks.values())
+
+
+def token_stream_probe():
+    """Compare the block file with the development .bin that eval-full-dev consumed."""
+    import numpy as np
+
+    out = {}
+    data_root = Path(os.environ.get("STAGE3_MOE_DATA_ROOT",
+                                    "/home/jovyan/data/fineweb-edu-gpt2-megatron/data"))
+    out["data_root"] = str(data_root)
+    if not data_root.is_dir():
+        out["data_root_present"] = False
+        return out
+    out["data_root_present"] = True
+    out["entries"] = sorted(path.name for path in data_root.iterdir())[:40]
+    dev = data_root / "development.bin"
+    if not dev.is_file():
+        out["development_bin"] = "missing"
+        return out
+    info = {"path": str(dev), "bytes": dev.stat().st_size}
+    out["development_bin"] = info
+    block = np.memmap(os.environ.get("EXT_EVAL_BLOCKS", BLOCKS_PATH), dtype=np.uint16,
+                      mode="r", shape=(EXPECTED_BLOCKS, BLOCK_LEN))
+    dev_tokens = np.memmap(dev, dtype=np.uint16, mode="r")
+    span = min(len(dev_tokens), BLOCK_LEN)
+    same = int(np.array_equal(np.asarray(block[0][:span]), np.asarray(dev_tokens[:span])))
+    # Longest common prefix of the two streams (bounded scan).
+    limit = min(len(dev_tokens), EXPECTED_BLOCKS * BLOCK_LEN)
+    flat = np.asarray(block).reshape(-1)[:limit]
+    reference = np.asarray(dev_tokens[:limit])
+    mismatch = np.flatnonzero(flat != reference)
+    info["first_block_matches_dev"] = bool(same)
+    info["first_token_of_block0"] = int(block[0][0])
+    info["dev_first_tokens"] = [int(value) for value in np.asarray(dev_tokens[:16])]
+    info["block0_first_tokens"] = [int(value) for value in np.asarray(block[0][:16])]
+    info["longest_common_prefix_tokens"] = int(mismatch[0]) if mismatch.size else int(limit)
+    info["compared_tokens"] = int(limit)
+    out["comparison"] = info
+    return out
+
+
+def volumes():
+    out = {}
+    for path in ("/tmp", str(Path.home()), "/workspace-SR006.nfs3", "/workspace-SR006.nfs2"):
+        if not Path(path).is_dir():
+            out[path] = "missing"
+            continue
+        try:
+            usage = shutil.disk_usage(path)
+            out[path] = {"total_gb": round(usage.total / 2**30, 1),
+                         "free_gb": round(usage.free / 2**30, 1)}
+        except OSError as error:
+            out[path] = "error: %s" % error
+    return out
+
+
+def hf_listing():
+    import huggingface_hub as hub
+
+    token = os.environ.get("HF_TOKEN")
+    api = hub.HfApi(token=token)
+    info = api.model_info(HF_REPO)
+    listing = {"repo": HF_REPO, "repo_sha": getattr(info, "sha", None)}
+    entries = {}
+    for tag, spec in CHECKPOINTS.items():
+        if spec["kind"] == "dir":
+            files = []
+            for item in api.list_repo_tree(HF_REPO, path_in_repo=spec["prefix"], recursive=True,
+                                           repo_type="model"):
+                size = getattr(item, "size", None)
+                if size is not None:
+                    files.append({"path": item.path, "size": size})
+            entries[tag] = {"prefix": spec["prefix"], "files": files}
+        else:
+            entries[tag] = {"file": spec["filename"]}
+    listing["checkpoints"] = entries
+    listing["env"] = {
+        "HF_HUB_VERSION": hub.__version__,
+        "EXT_EVAL_BLOCKS": BLOCKS_PATH,
+    }
+    return listing
+
+
+def preflight():
+    """Static checks of the three files this driver and the launcher will execute."""
+    import py_compile
+
+    out = {}
+    for name in ("stage3_moe/ext_block_eval.py", "scripts/lionmoe_ext_eval_32768.py",
+                 "stage3_moe/pretrain_gpt.py"):
+        try:
+            py_compile.compile(str(ROOT / name), doraise=True)
+            out[name] = "compile ok"
+        except Exception as error:
+            out[name] = "%s: %s" % (type(error).__name__, error)
+    syntax = subprocess.run(["bash", "-n", str(ROOT / "scripts" / "run_stage3_moe_pretrain.sh")],
+                            capture_output=True, text=True)
+    out["scripts/run_stage3_moe_pretrain.sh"] = (
+        "bash -n ok" if syntax.returncode == 0 else "bash -n failed: " + syntax.stderr[-800:])
+    syntax = subprocess.run(["bash", "-n", str(ROOT / "scripts" / "ext_eval_32768.sh")],
+                            capture_output=True, text=True)
+    out["scripts/ext_eval_32768.sh"] = (
+        "bash -n ok" if syntax.returncode == 0 else "bash -n failed: " + syntax.stderr[-800:])
+    out["ok"] = all(value.startswith(("compile ok", "bash -n ok")) for value in out.values()
+                    if isinstance(value, str))
+    return out
+
+
+def probe():
+    started = time.monotonic()
+    result = {"mode": "probe", "utc": utc_now(), "blocks_path": BLOCKS_PATH}
+    result["preflight"] = preflight()
+    manifest, status = read_manifest(Path(BLOCKS_PATH).parent / "manifest.json")
+    result["manifest_status"] = status
+    result["manifest"] = manifest
+    info, ok = check_blocks(BLOCKS_PATH, manifest)
+    result["file"] = info
+    result["file_ok"] = ok
+    try:
+        result["token_stream"] = token_stream_probe()
+    except Exception:
+        result["token_stream"] = {"error": traceback.format_exc()[-3000:]}
+    result["volumes"] = volumes()
+    result["runtime"] = {
+        "python": sys.version.split()[0],
+        "python_executable": sys.executable,
+        "nvidia_smi": subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
+            capture_output=True, text=True).stdout.strip() or "no gpu (cpu probe)",
+        "cwd": os.getcwd(),
+        "argv": sys.argv,
+    }
+    try:
+        result["hf"] = hf_listing()
+    except Exception:
+        result["hf"] = {"error": traceback.format_exc()[-3000:]}
+    result["elapsed_seconds"] = round(time.monotonic() - started, 2)
+    write_json(out_root() / "probe.json", result)
+    log("EXT_EVAL_PROBE_RESULT " + json.dumps(
+        {"preflight": result["preflight"], "file_ok": result["file_ok"], "manifest_status": status,
+         "bytes": result["file"].get("bytes"), "sha256": result["file"].get("sha256"),
+         "checks": result["file"].get("checks"),
+         "token_stream": (result.get("token_stream") or {}).get("comparison")}, sort_keys=True))
+    log("EXT_EVAL_PROBE_DONE")
+    return result
+
+
+def ensure_hub():
+    import huggingface_hub as hub
+
+    try:
+        import hf_transfer  # noqa: F401
+        os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
+    except ImportError:
+        os.environ.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
+    return hub
+
+
+def fetch_checkpoint(tag, destination):
+    """Download + verify the weights-only export. Returns a description dict."""
+    spec = CHECKPOINTS[tag]
+    hub = ensure_hub()
+    token = os.environ.get("HF_TOKEN")
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    if spec["kind"] == "dir":
+        api = hub.HfApi(token=token)
+        files = []
+        for item in api.list_repo_tree(HF_REPO, path_in_repo=spec["prefix"], recursive=True,
+                                       repo_type="model"):
+            if getattr(item, "size", None) is not None:
+                files.append(item.path)
+        if not files:
+            raise RuntimeError("no files under HF prefix %s" % spec["prefix"])
+        downloaded = {}
+        for remote in files:
+            local = hub.hf_hub_download(repo_id=HF_REPO, filename=remote, repo_type="model",
+                                        local_dir=str(destination / "_hf"), token=token)
+            local = Path(local)
+            size = local.stat().st_size
+            downloaded[remote] = {"path": str(local), "bytes": size, "sha256": sha256(local)}
+            log("EXT_EVAL_HF_FETCHED %s bytes=%d" % (remote, size))
+        weight_files = [path for path in downloaded if path.endswith("model_optim_rng.pt")]
+        if len(weight_files) != 1:
+            raise RuntimeError("expected exactly one model_optim_rng.pt, got %r" % (weight_files,))
+        weights = downloaded[weight_files[0]]
+        if spec.get("bytes") and weights["bytes"] != spec["bytes"]:
+            raise RuntimeError("weights size %d != expected %d" % (weights["bytes"], spec["bytes"]))
+        return {"kind": "dir", "files": downloaded, "weights": weights,
+                "seconds": round(time.monotonic() - started, 1)}
+    path = hub.hf_hub_download(repo_id=HF_REPO, filename=spec["filename"], repo_type="model",
+                               local_dir=str(destination / "_hf"), token=token)
+    path = Path(path)
+    size = path.stat().st_size
+    digest = sha256(path)
+    if size != spec["bytes"] or digest != spec["sha256"]:
+        raise RuntimeError("October endpoint identity mismatch: bytes=%d sha=%s" % (size, digest))
+    log("EXT_EVAL_HF_FETCHED %s bytes=%d sha=%s" % (spec["filename"], size, digest))
+    return {"kind": "file", "files": {spec["filename"]: {"path": str(path), "bytes": size,
+                                                        "sha256": digest}},
+            "weights": {"path": str(path), "bytes": size, "sha256": digest},
+            "seconds": round(time.monotonic() - started, 1)}
+
+
+def stage_checkpoint(tag, fetched, work):
+    """Lay the export out as the MCore checkpoint directory the launcher loads."""
+    load = Path(work) / "eval-load"
+    target = load / ("iter_%07d" % ITERATION) / "mp_rank_00" / "model_optim_rng.pt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = Path(fetched["weights"]["path"])
+    if target.exists():
+        target.unlink()
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copyfile(source, target)
+    (load / "latest_checkpointed_iteration.txt").write_text("%d\n" % ITERATION)
+    write_json(load / "EVAL-ONLY-NOT-RESUMABLE.json",
+               {"staged_from": str(source), "iteration": ITERATION,
+                "weights_only": True, "resumable": False,
+                "loader_argv": "--load <dir> --no-load-optim --no-load-rng"})
+    return load
+
+
+def run_launcher(tag, spec_path, work, timeout):
+    env = os.environ.copy()
+    env.update({
+        "STAGE3_MOE_NPROC": "1",
+        "STAGE3_MOE_MICRO_BATCH": os.environ.get("EXT_EVAL_MICRO_BATCH", "16"),
+        "STAGE3_MOE_EVAL_LOAD": str(Path(work) / "eval-load"),
+        "STAGE3_MOE_EXT_BLOCK_EVAL": str(spec_path),
+        "STAGE3_MOE_CKPT_ROOT": str(Path(work) / "ckpt"),
+        "STAGE3_MOE_LOG_ROOT": str(Path(work) / "logs"),
+        "STAGE3_MOE_EVAL_INTERVAL": "1000000",
+        "STAGE3_MOE_LOG_INTERVAL": "1",
+        "STAGE3_MOE_GPU_CLEAN_BEFORE": "0",
+        "STAGE3_MOE_GPU_CLEAN_DURING": "0",
+        "STAGE3_MOE_GPU_CLEAN_AFTER": "0",
+        "WANDB_MODE": "offline",
+    })
+    command = ["bash", str(ROOT / "scripts" / "run_stage3_moe_pretrain.sh"),
+               "muon_bf16_state_fp32", "eval-ext-blocks"]
+    log_path = Path(work) / ("launcher-%s.log" % tag)
+    started = time.monotonic()
+    log("EXT_EVAL_LAUNCH %s" % " ".join(command))
+    with log_path.open("w") as stream:
+        process = subprocess.Popen(command, cwd=str(ROOT), env=env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, bufsize=1)
+        try:
+            for line in process.stdout:
+                stream.write(line)
+                stream.flush()
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                if time.monotonic() - started > timeout:
+                    process.kill()
+                    raise RuntimeError("launcher exceeded %ds" % timeout)
+        finally:
+            process.stdout.close()
+            code = process.wait()
+    return {"exit_code": code, "log": str(log_path),
+            "seconds": round(time.monotonic() - started, 1)}
+
+
+def evaluate(tag, repeat=False):
+    if tag not in CHECKPOINTS:
+        raise SystemExit("unknown checkpoint tag %r (known: %s)" % (tag, sorted(CHECKPOINTS)))
+    spec = CHECKPOINTS[tag]
+    name = tag + ("-repeat" if repeat else "")
+    work = Path(os.environ.get("EXT_EVAL_TMP_ROOT", "/tmp")) / ("hmoe-ext-eval-" + name)
+    if work.exists():
+        shutil.rmtree(work, ignore_errors=True)
+    (work / "logs").mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    summary = {"mode": "eval", "tag": tag, "run_name": name, "started_utc": utc_now(),
+               "checkpoint": {"hf_repo": HF_REPO, "label": spec["label"],
+                              "prefix": spec.get("prefix") or spec.get("filename"),
+                              "iteration": ITERATION}}
+
+    manifest, status = read_manifest(Path(BLOCKS_PATH).parent / "manifest.json")
+    info, ok = check_blocks(BLOCKS_PATH, manifest)
+    summary["data"] = {"manifest_status": status, "file": info, "file_ok": ok}
+    if not ok:
+        summary["status"] = "blocked: block file failed its size/shape check"
+        write_json(out_root() / ("%s-summary.json" % name), summary)
+        log("EXT_EVAL_BLOCKED " + json.dumps(summary["data"]["file"].get("checks"), sort_keys=True))
+        return 1
+
+    fetched = fetch_checkpoint(tag, work / "hf")
+    summary["fetch"] = {key: fetched[key] for key in ("kind", "weights", "seconds")}
+    load = stage_checkpoint(tag, fetched, work)
+    summary["staged_load_dir"] = str(load)
+
+    spec_payload = {
+        "spec_version": 1,
+        "tag": name,
+        "label": spec["label"],
+        "hf_repo": HF_REPO,
+        "hf_prefix": spec.get("prefix") or spec.get("filename"),
+        "iteration": ITERATION,
+        "staged_dir": str(load),
+        "weights_sha256": fetched["weights"]["sha256"],
+        "weights_bytes": fetched["weights"]["bytes"],
+        "blocks_path": BLOCKS_PATH,
+        "block_len": BLOCK_LEN,
+        "n_blocks": EXPECTED_BLOCKS,
+        "prefixes": PREFIXES,
+        "progress_every": int(os.environ.get("EXT_EVAL_PROGRESS_EVERY", "1024")),
+        "output_json": str(work / "metrics.json"),
+        "per_block_json": str(work / "per-block.json"),
+        "manifest_sha256": info.get("sha256"),
+        "manifest": manifest,
+    }
+    spec_path = work / "spec.json"
+    write_json(spec_path, spec_payload)
+
+    timeout = int(os.environ.get("EXT_EVAL_LAUNCH_TIMEOUT", "14400"))
+    run_info = run_launcher(name, spec_path, work, timeout)
+    summary["launcher"] = {key: run_info[key] for key in ("exit_code", "log", "seconds")}
+
+    metrics_path = work / "metrics.json"
+    if not metrics_path.is_file():
+        tail = Path(run_info["log"]).read_text(errors="replace")[-6000:]
+        summary["status"] = "failed: no metrics.json"
+        summary["launcher_log_tail"] = tail
+        write_json(out_root() / ("%s-summary.json" % name), summary)
+        log("EXT_EVAL_FAILED no metrics.json; launcher tail follows")
+        log(tail)
+        return 1
+    metrics = json.loads(metrics_path.read_text())
+    summary["metrics"] = metrics
+    summary["prefix_table"] = {key: value["loss"] for key, value in metrics["prefixes"].items()}
+    reference = FULL_DEV_REFERENCE.get(tag)
+    if reference and "1024" in summary["prefix_table"]:
+        value = summary["prefix_table"]["1024"]
+        summary["sanity"] = {
+            "eval_full_dev_reference": reference,
+            "prefix_1024": value,
+            "relative_delta": (value - reference) / reference,
+            "within_2_percent": abs(value - reference) / reference <= 0.02,
+        }
+    summary["status"] = "ok"
+    summary["elapsed_seconds"] = round(time.monotonic() - started, 1)
+    root = out_root()
+    write_json(root / ("%s-metrics.json" % name), metrics)
+    write_json(root / ("%s-summary.json" % name), summary)
+    per_block = work / "per-block.json"
+    if per_block.is_file():
+        shutil.copyfile(per_block, root / ("%s-per-block.json" % name))
+    shutil.copyfile(Path(run_info["log"]), root / ("%s-launcher-tail.log" % name))
+    log("EXT_EVAL_SUMMARY " + json.dumps(
+        {"tag": name, "prefix_table": summary["prefix_table"], "sanity": summary.get("sanity"),
+         "tokens_scored": metrics.get("tokens_scored"),
+         "elapsed_seconds": summary["elapsed_seconds"],
+         "data_sha256": metrics["data"]["file_sha256"],
+         "weights_sha256": metrics["checkpoint"]["weights_sha256"],
+         "out": str(root)}, sort_keys=True))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", nargs="?", default=os.environ.get("EXT_EVAL_MODE", "probe"),
+                        choices=["probe", "eval"])
+    parser.add_argument("tag", nargs="?", default=os.environ.get("EXT_EVAL_TAG", ""))
+    parser.add_argument("--repeat", action="store_true",
+                        default=os.environ.get("EXT_EVAL_REPEAT", "0") == "1")
+    args = parser.parse_args()
+    if args.mode == "probe":
+        probe()
+        return 0
+    if not args.tag:
+        raise SystemExit("eval mode needs a checkpoint tag")
+    return evaluate(args.tag, repeat=args.repeat)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        traceback.print_exc()
+        print("EXT_EVAL_CRASH", flush=True)
+        raise SystemExit(1)
