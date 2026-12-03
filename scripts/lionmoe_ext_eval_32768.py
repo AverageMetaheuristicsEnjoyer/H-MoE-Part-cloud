@@ -426,7 +426,8 @@ def probe_local():
     latest_wandb_artifact_path.txt) and any iter_*/mp_rank_*/model_optim_rng.pt beneath it.
     """
     started = time.monotonic()
-    result = {"mode": "probe-local", "utc": utc_now(), "checkpoints": {}, "roots": {}}
+    result = {"mode": "probe-local", "utc": utc_now(), "checkpoints": {}, "roots": {},
+              "environment": environment_record()}
     for root in ("/workspace-SR006.nfs2/hmoe-checkpoints/stage3-1c-mb4",
                  "/workspace-SR006.nfs3/hmoe-checkpoints/stage3/trunk",
                  "/workspace-SR006.nfs2/hmoe-checkpoints",
