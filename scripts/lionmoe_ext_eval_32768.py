@@ -606,17 +606,22 @@ def environment_record():
             record["gpu"] = torch.cuda.get_device_name(0)
     except Exception as error:
         record["torch"] = "import failed: %s" % error
-    for module_name, key in (("transformer_engine", "transformer_engine"),
-                             ("megatron.core", "megatron_core")):
-        try:
-            module = __import__(module_name, fromlist=["__version__"])
-            record[key] = getattr(module, "__version__", None)
-            if record[key] is None:
-                import importlib.metadata as metadata
+    # Read the versions from the installed distributions, not from an import: importing
+    # transformer_engine in the driver fails on "cudart shared object not found" because the
+    # launcher, not the driver, sets LD_LIBRARY_PATH. Distribution metadata needs no CUDA.
+    import importlib.metadata as metadata
 
-                record[key] = metadata.version(module_name.replace(".", "-"))
-        except Exception as error:
-            record[key] = "unavailable: %s" % error
+    for key, distributions in (("transformer_engine", ("transformer_engine", "transformer-engine")),
+                               ("megatron_core", ("megatron-core", "megatron_core"))):
+        record[key] = None
+        for distribution in distributions:
+            try:
+                record[key] = metadata.version(distribution)
+                break
+            except Exception:
+                continue
+        if record[key] is None:
+            record[key] = "distribution metadata not found"
     return record
 
 
