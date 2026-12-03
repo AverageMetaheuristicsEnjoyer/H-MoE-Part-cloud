@@ -78,6 +78,47 @@ CHECKPOINTS = {
 FULL_DEV_REFERENCE = {"october-r50": 2.619291, "lm5r50ec": 2.622853,
                       "lmlinrevr50": 2.643845, "lm3block": 2.622100}
 
+# Stage-3 1C arms (docs/stage3-1c-results.md). Checkpoints are already on the shared volumes, so
+# nothing is fetched from HF. Each arm is scored in the compute mode it was TRAINED in -- bf16 for
+# the mb=4 arms, FP8 GEMM for the two mb=16 fp8gemm arms -- because a mode switch would measure a
+# precision artefact rather than the arm. The optimizer-state flag follows the arm name
+# (_state_fp8/_state_fp32); it cannot affect a model-only load but keeps the config identical.
+# "val"/"test" are the report's own iteration-17242 numbers and serve as the sanity anchors.
+_MB4_ROOT = "/workspace-SR006.nfs2/hmoe-checkpoints/stage3-1c-mb4/1c"
+_TRUNK_ROOT = "/workspace-SR006.nfs3/hmoe-checkpoints/stage3/trunk"
+LOCAL_CHECKPOINTS = {
+    "1c-muon-bf16-sfp32": {
+        "root": _MB4_ROOT, "arm": "muon_bf16_state_fp32", "micro_batch": 4,
+        "val": 2.650184, "test": 2.634595,
+        "label": "1C Muon, bf16 GEMM, FP32 optimizer state, mb=4",
+    },
+    "1c-muon-bf16-sfp8": {
+        "root": _MB4_ROOT, "arm": "muon_bf16_state_fp8", "micro_batch": 4,
+        "val": 2.648571, "test": 2.632795,
+        "label": "1C Muon, bf16 GEMM, FP8 optimizer state, mb=4",
+    },
+    "1c-adamw-bf16-sfp32": {
+        "root": _MB4_ROOT, "arm": "adamw_bf16_state_fp32", "micro_batch": 4,
+        "val": 2.675462, "test": 2.659013,
+        "label": "1C AdamW, bf16 GEMM, FP32 optimizer state, mb=4",
+    },
+    "1c-adamw-bf16-sfp8": {
+        "root": _MB4_ROOT, "arm": "adamw_bf16_state_fp8", "micro_batch": 4,
+        "val": 2.694214, "test": 2.677219,
+        "label": "1C AdamW, bf16 GEMM, FP8 optimizer state, mb=4",
+    },
+    "1c-muon-fp8gemm-sfp32": {
+        "root": _TRUNK_ROOT, "arm": "muon_fp8gemm_state_fp32", "micro_batch": 16,
+        "val": 2.682054, "test": 2.666146,
+        "label": "1C Muon, FP8 GEMM (hybrid/delayed), FP32 optimizer state, mb=16",
+    },
+    "1c-adamw-fp8gemm-sfp32": {
+        "root": _TRUNK_ROOT, "arm": "adamw_fp8gemm_state_fp32", "micro_batch": 16,
+        "val": 2.724416, "test": 2.706251,
+        "label": "1C AdamW, FP8 GEMM (hybrid/delayed), FP32 optimizer state, mb=16",
+    },
+}
+
 
 def log(message):
     print(message, flush=True)
@@ -139,7 +180,12 @@ def upload_diag(name, path):
         log("EXT_EVAL_HF_UPLOAD_SKIPPED %s (no token or disabled)" % name)
         return None
     try:
-        from huggingface_hub import HfApi
+        try:
+            from huggingface_hub import HfApi
+        except ImportError:
+            # The torch28 image (the 1C arms' own environment) does not ship the hub client.
+            ensure_hub()
+            from huggingface_hub import HfApi
 
         absolute = Path(path).resolve()
         HfApi(token=token).upload_file(
@@ -464,12 +510,53 @@ def stage_checkpoint(tag, fetched, work):
     return load
 
 
-def run_launcher(tag, spec_path, work, timeout):
+def stage_local(tag, entry, work):
+    """Point MCore at the arm's own checkpoint on the shared volume, without copying 12 GB."""
+    iteration = int(entry.get("iteration", ITERATION))
+    source_root = Path(entry["root"]) / entry["arm"]
+    iter_dir = source_root / ("iter_%07d" % iteration)
+    candidates = [iter_dir / "mp_rank_00" / "model_optim_rng.pt",
+                  iter_dir / "model_optim_rng.pt"]
+    weights = next((candidate for candidate in candidates if candidate.is_file()), None)
+    if weights is None:
+        listing = {}
+        for base in (source_root, iter_dir):
+            try:
+                listing[str(base)] = sorted(path.name for path in base.iterdir())[:40]
+            except OSError as error:
+                listing[str(base)] = "error: %s" % error
+        raise RuntimeError("checkpoint not found for %s; listing=%s" % (tag, json.dumps(listing)))
+    stat = weights.stat()
+    load = Path(work) / "eval-load"
+    target = load / ("iter_%07d" % iteration) / "mp_rank_00" / "model_optim_rng.pt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink() or target.exists():
+        target.unlink()
+    os.symlink(str(weights.resolve()), target)
+    (load / "latest_checkpointed_iteration.txt").write_text("%d
+" % iteration)
+    write_json(load / "EVAL-ONLY-NOT-RESUMABLE.json",
+               {"staged_from": str(weights), "symlinked": True, "iteration": iteration,
+                "weights_only": False, "resumable": False,
+                "loader_argv": "--load <dir> --no-load-optim --no-load-rng"})
+    log("EXT_EVAL_LOCAL_STAGE %s -> %s bytes=%d mtime=%s"
+        % (weights, target, stat.st_size,
+           datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()))
+    return load, {"weights": {"path": str(weights), "bytes": stat.st_size, "sha256": None},
+                  "kind": "local",
+                  "mtime": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
+                  "seconds": 0.0}
+
+
+def run_launcher(tag, spec_path, work, timeout, arm="muon_bf16_state_fp32", micro_override=None):
     # One GPU is enough (the loop is a batch-of-one forward pass); two GPUs only make sense when
     # the 1-GPU flavor is starved. MCore requires global_batch % (micro_batch * dp) == 0, and the
     # launcher pins global_batch to 208, so the micro batch has to follow the rank count.
     nproc = int(os.environ.get("EXT_EVAL_NPROC", "1"))
-    micro = int(os.environ.get("EXT_EVAL_MICRO_BATCH", str(max(1, 16 // nproc))))
+    if micro_override:
+        micro = int(micro_override)
+    else:
+        micro = int(os.environ.get("EXT_EVAL_MICRO_BATCH", str(max(1, 16 // nproc))))
     if 208 % (micro * nproc) != 0:
         raise RuntimeError("micro_batch %d x dp %d does not divide the global batch 208"
                            % (micro, nproc))
@@ -488,8 +575,10 @@ def run_launcher(tag, spec_path, work, timeout):
         "STAGE3_MOE_GPU_CLEAN_AFTER": "0",
         "WANDB_MODE": "offline",
     })
-    command = ["bash", str(ROOT / "scripts" / "run_stage3_moe_pretrain.sh"),
-               "muon_bf16_state_fp32", "eval-ext-blocks"]
+    # The arm name selects the arm's own compute mode inside the launcher: the bf16 arms run
+    # plain bf16 GEMM, the two fp8gemm arms get --fp8-format hybrid --fp8-recipe delayed, and the
+    # _state_fp8/_state_fp32 suffix sets the optimizer-state flag the report used.
+    command = ["bash", str(ROOT / "scripts" / "run_stage3_moe_pretrain.sh"), arm, "eval-ext-blocks"]
     log_path = Path(work) / ("launcher-%s.log" % tag)
     started = time.monotonic()
     log("EXT_EVAL_LAUNCH nproc=%d micro_batch=%d %s" % (nproc, micro, " ".join(command)))
@@ -513,9 +602,13 @@ def run_launcher(tag, spec_path, work, timeout):
 
 
 def evaluate(tag, repeat=False):
-    if tag not in CHECKPOINTS:
-        raise SystemExit("unknown checkpoint tag %r (known: %s)" % (tag, sorted(CHECKPOINTS)))
-    spec = CHECKPOINTS[tag]
+    local = tag in LOCAL_CHECKPOINTS
+    if not local and tag not in CHECKPOINTS:
+        raise SystemExit("unknown checkpoint tag %r (known: %s)"
+                         % (tag, sorted(list(CHECKPOINTS) + list(LOCAL_CHECKPOINTS))))
+    spec = LOCAL_CHECKPOINTS[tag] if local else CHECKPOINTS[tag]
+    arm = spec.get("arm", "muon_bf16_state_fp32")
+    micro = spec.get("micro_batch") if local else None
     name = tag + ("-repeat" if repeat else "")
     if os.environ.get("EXT_EVAL_DIAGNOSTICS", "0") == "1":
         # A diagnostics pass scores eight blocks, not the file: keep it out of the real artifact.
@@ -526,9 +619,16 @@ def evaluate(tag, repeat=False):
     (work / "logs").mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     summary = {"mode": "eval", "tag": tag, "run_name": name, "started_utc": utc_now(),
-               "checkpoint": {"hf_repo": HF_REPO, "label": spec["label"],
-                              "prefix": spec.get("prefix") or spec.get("filename"),
+               "checkpoint": {"source": "local" if local else "hf",
+                              "arm": arm if local else None,
+                              "micro_batch": micro,
+                              "label": spec["label"],
+                              "prefix": spec.get("prefix") or spec.get("filename") or spec.get("arm"),
                               "iteration": ITERATION}}
+    if local:
+        summary["checkpoint"]["root"] = spec["root"]
+        summary["checkpoint"]["reported_val_17242"] = spec.get("val")
+        summary["checkpoint"]["reported_test_17242"] = spec.get("test")
 
     manifest, status = read_manifest(Path(BLOCKS_PATH).parent / "manifest.json")
     info, ok = check_blocks(BLOCKS_PATH, manifest)
@@ -539,20 +639,27 @@ def evaluate(tag, repeat=False):
         log("EXT_EVAL_BLOCKED " + json.dumps(summary["data"]["file"].get("checks"), sort_keys=True))
         return 1
 
-    fetched = fetch_checkpoint(tag, work / "hf")
+    if local:
+        load, fetched = stage_local(tag, spec, work)
+    else:
+        fetched = fetch_checkpoint(tag, work / "hf")
+        load = stage_checkpoint(tag, fetched, work)
     summary["fetch"] = {key: fetched[key] for key in ("kind", "weights", "seconds")}
+    if fetched.get("mtime"):
+        summary["fetch"]["mtime"] = fetched["mtime"]
     if fetched.get("archive_manifest"):
         summary["fetch"]["archive_manifest_verified"] = True
         summary["fetch"]["archive_manifest"] = fetched["archive_manifest"]
-    load = stage_checkpoint(tag, fetched, work)
     summary["staged_load_dir"] = str(load)
 
     spec_payload = {
         "spec_version": 1,
         "tag": name,
         "label": spec["label"],
-        "hf_repo": HF_REPO,
-        "hf_prefix": spec.get("prefix") or spec.get("filename"),
+        "hf_repo": None if local else HF_REPO,
+        "hf_prefix": None if local else (spec.get("prefix") or spec.get("filename")),
+        "arm": arm if local else None,
+        "micro_batch": micro,
         "iteration": ITERATION,
         "staged_dir": str(load),
         "weights_sha256": fetched["weights"]["sha256"],
@@ -577,7 +684,7 @@ def evaluate(tag, repeat=False):
     write_json(spec_path, spec_payload)
 
     timeout = int(os.environ.get("EXT_EVAL_LAUNCH_TIMEOUT", "14400"))
-    run_info = run_launcher(name, spec_path, work, timeout)
+    run_info = run_launcher(name, spec_path, work, timeout, arm=arm, micro_override=micro)
     summary["launcher"] = {key: run_info[key] for key in ("exit_code", "log", "seconds")}
     summary["launcher"]["nproc"] = int(os.environ.get("EXT_EVAL_NPROC", "1"))
 
@@ -602,6 +709,13 @@ def evaluate(tag, repeat=False):
             "relative_delta": (value - reference) / reference,
             "within_2_percent": abs(value - reference) / reference <= 0.02,
         }
+    anchor = spec.get("val") if local else None
+    if anchor and "1024" in summary["prefix_table"]:
+        # The 1C arms are anchored to their own reported val: different sample, so a level shift
+        # is expected; what matters is that it is the same shift for all six arms.
+        value = summary["prefix_table"]["1024"]
+        summary["anchor"] = {"reported_val_17242": anchor, "prefix_1024": value,
+                             "relative_delta": (value - anchor) / anchor}
     summary["status"] = "ok"
     summary["elapsed_seconds"] = round(time.monotonic() - started, 1)
     try:
@@ -620,7 +734,8 @@ def evaluate(tag, repeat=False):
     if per_block.is_file():
         upload_diag("%s-per-block.json" % name, root / ("%s-per-block.json" % name))
     log("EXT_EVAL_SUMMARY " + json.dumps(
-        {"tag": name, "prefix_table": summary["prefix_table"], "sanity": summary.get("sanity"),
+        {"tag": name, "arm": arm, "prefix_table": summary["prefix_table"],
+         "sanity": summary.get("sanity"), "anchor": summary.get("anchor"),
          "tokens_scored": metrics.get("tokens_scored"),
          "elapsed_seconds": summary["elapsed_seconds"],
          "data_sha256": metrics["data"]["file_sha256"],
