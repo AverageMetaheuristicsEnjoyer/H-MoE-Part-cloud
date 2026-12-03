@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-ifm-score01",
-  "payload_sha256": "d11fabf60a7aef2ff9b068ec5d603a55312e15f5933c711b7092fd79a07c31b4",
+  "bundle_id": "tflm-ifm-sandbox-probe06",
+  "payload_sha256": "916f08a3cf8333c06bacaf4914e3cdae0c322eae51139737a54332c187241828",
   "ready": [
     "run"
   ]
