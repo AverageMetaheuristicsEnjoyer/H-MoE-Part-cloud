@@ -412,6 +412,79 @@ def probe():
     return result
 
 
+def probe_local():
+    """Find where the 1C endpoints actually are: the arm directories exist but may be rotated.
+
+    Read-only listing of the two checkpoint roots plus, for every registered arm, the arm
+    directory, its pointer files (latest_checkpointed_iteration.txt,
+    latest_wandb_artifact_path.txt) and any iter_*/mp_rank_*/model_optim_rng.pt beneath it.
+    """
+    started = time.monotonic()
+    result = {"mode": "probe-local", "utc": utc_now(), "checkpoints": {}, "roots": {}}
+    for root in ("/workspace-SR006.nfs2/hmoe-checkpoints/stage3-1c-mb4",
+                 "/workspace-SR006.nfs3/hmoe-checkpoints/stage3/trunk",
+                 "/workspace-SR006.nfs2/hmoe-checkpoints",
+                 "/workspace-SR006.nfs3/hmoe-checkpoints"):
+        entry = {"exists": Path(root).is_dir()}
+        if entry["exists"]:
+            try:
+                entry["entries"] = sorted(path.name for path in Path(root).iterdir())[:40]
+            except OSError as error:
+                entry["entries"] = "error: %s" % error
+        result["roots"][root] = entry
+    for tag, spec in LOCAL_CHECKPOINTS.items():
+        arm_dir = Path(spec["root"]) / spec["arm"]
+        info = {"arm_dir": str(arm_dir), "exists": arm_dir.is_dir()}
+        if arm_dir.is_dir():
+            info["entries"] = sorted(path.name for path in arm_dir.iterdir())[:60]
+            for name in ("latest_checkpointed_iteration.txt", "latest_wandb_artifact_path.txt"):
+                pointer = arm_dir / name
+                if pointer.is_file():
+                    info[name] = pointer.read_text(errors="replace")[:300]
+            found = []
+            for pattern in ("iter_*/mp_rank_*/model_optim_rng.pt", "iter_*/model_optim_rng.pt",
+                            "*/mp_rank_*/model_optim_rng.pt", "mp_rank_*/model_optim_rng.pt"):
+                for path in arm_dir.glob(pattern):
+                    found.append({"path": str(path), "bytes": path.stat().st_size})
+            info["weights_found"] = found[:10]
+        result["checkpoints"][tag] = info
+    # Any iteration directory under the two checkpoint roots, three levels deep.
+    scanned = {}
+    for root in ("/workspace-SR006.nfs2/hmoe-checkpoints", "/workspace-SR006.nfs3/hmoe-checkpoints"):
+        hits = []
+        base = Path(root)
+        if not base.is_dir():
+            scanned[root] = "missing"
+            continue
+        for depth_one in sorted(base.iterdir()):
+            if not depth_one.is_dir():
+                continue
+            for depth_two in sorted(depth_one.iterdir()):
+                if not depth_two.is_dir():
+                    continue
+                for depth_three in sorted(depth_two.iterdir()):
+                    if depth_three.is_dir() and depth_three.name.startswith("iter_"):
+                        hits.append(str(depth_three))
+                if depth_two.name.startswith("iter_"):
+                    hits.append(str(depth_two))
+                if len(hits) >= 400:
+                    break
+        scanned[root] = hits[:400]
+    result["iter_dirs"] = scanned
+    result["elapsed_seconds"] = round(time.monotonic() - started, 2)
+    try:
+        path = out_root() / "probe-local.json"
+    except Exception:
+        path = Path("/tmp/ext-eval-probe-local.json")
+    write_json(path, result)
+    result["hf_artifact"] = upload_diag("probe-local.json", path)
+    log("EXT_EVAL_PROBE_LOCAL_RESULT " + json.dumps(
+        {tag: {key: info.get(key) for key in ("exists", "entries", "weights_found",
+                                              "latest_checkpointed_iteration.txt")}
+         for tag, info in result["checkpoints"].items()}, sort_keys=True))
+    return result
+
+
 def ensure_hub():
     import huggingface_hub as hub
 
@@ -755,13 +828,16 @@ def evaluate(tag, repeat=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", default=os.environ.get("EXT_EVAL_MODE", "probe"),
-                        choices=["probe", "eval"])
+                        choices=["probe", "probe-local", "eval"])
     parser.add_argument("tag", nargs="?", default=os.environ.get("EXT_EVAL_TAG", ""))
     parser.add_argument("--repeat", action="store_true",
                         default=os.environ.get("EXT_EVAL_REPEAT", "0") == "1")
     args = parser.parse_args()
     if args.mode == "probe":
         probe()
+        return 0
+    if args.mode == "probe-local":
+        probe_local()
         return 0
     if not args.tag:
         raise SystemExit("eval mode needs a checkpoint tag")
