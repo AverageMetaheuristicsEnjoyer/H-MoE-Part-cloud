@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-ifm-gen-screen04",
-  "payload_sha256": "5412e923e52782349b6c8c3e47c0d5fd4f25c5d89f522094cc0f8b0793ed82d7",
+  "bundle_id": "tflm-ifm-trace-verify01",
+  "payload_sha256": "4be66db47a38dbb6238085c6e82055150a975d1ba5dd0ac6ad9c89eacd7c2280",
   "ready": [
     "run"
   ]
