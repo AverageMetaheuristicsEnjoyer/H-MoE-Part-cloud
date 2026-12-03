@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-mobe-batch-pilot01",
-  "payload_sha256": "5e2be3ab948e0780fd785caedb8d85841d6bf33face31bb9c87de0d9b3de9086",
+  "bundle_id": "tflm-mobe-ops01",
+  "payload_sha256": "dca40c26f18011c3f304de6eafc152ab0b7fff65dc43701a3f34ba37f1c0ba5a",
   "ready": [
     "run"
   ]
