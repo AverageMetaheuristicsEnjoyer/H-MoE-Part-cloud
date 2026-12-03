@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-mobe-flash-stage01",
-  "payload_sha256": "3e13611b416e8c18f3306e48439cb8bcea7bc9911023e57ad77867ad5f3b45a7",
+  "bundle_id": "tflm-mobe-batch-pilot01",
+  "payload_sha256": "5e2be3ab948e0780fd785caedb8d85841d6bf33face31bb9c87de0d9b3de9086",
   "ready": [
     "run"
   ]
