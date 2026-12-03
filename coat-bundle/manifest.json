@@ -1,6 +1,6 @@
 {
-  "bundle_id": "training-free-looped-moe-20261120-router-windows-v080",
-  "payload_sha256": "14eb1c74bba30b6ab6cd3facb7d1784d6c54224db37f20fec87c18f4239e3c87",
+  "bundle_id": "tflm-rd-inkling-fallback03",
+  "payload_sha256": "afb5bb1dc0b10096bd544e30cd1586f0ed33c57eb36361b487551d0ff73cf53a",
   "ready": [
     "run"
   ]
