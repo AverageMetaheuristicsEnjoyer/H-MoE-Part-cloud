@@ -589,6 +589,37 @@ def stage_checkpoint(tag, fetched, work):
     return load
 
 
+def environment_record():
+    """Image, framework and TE versions as seen from inside the job's own container.
+
+    The compute mode is part of the arm definition here (bf16 vs FP8 GEMM), and FP8 numerics
+    depend on the Transformer Engine build, so the artifact has to carry the environment it was
+    produced in rather than only the arm name.
+    """
+    record = {"mlsub_image": os.environ.get("MLSUB_IMAGE"), "python": sys.version.split()[0]}
+    try:
+        import torch
+
+        record["torch"] = torch.__version__
+        record["cuda_available"] = torch.cuda.is_available()
+        if torch.cuda.is_available():
+            record["gpu"] = torch.cuda.get_device_name(0)
+    except Exception as error:
+        record["torch"] = "import failed: %s" % error
+    for module_name, key in (("transformer_engine", "transformer_engine"),
+                             ("megatron.core", "megatron_core")):
+        try:
+            module = __import__(module_name, fromlist=["__version__"])
+            record[key] = getattr(module, "__version__", None)
+            if record[key] is None:
+                import importlib.metadata as metadata
+
+                record[key] = metadata.version(module_name.replace(".", "-"))
+        except Exception as error:
+            record[key] = "unavailable: %s" % error
+    return record
+
+
 def fetch_hf_iter(tag, entry, work):
     """Fetch one archived full-state iteration from HF (the NFS copies were rotated away)."""
     hub = ensure_hub()
@@ -786,6 +817,7 @@ def evaluate(tag, repeat=False):
         "independent_check_tolerance": float(os.environ.get("EXT_EVAL_CHECK_TOL", "1e-4")),
         # Settle a numerical question (loss math vs forward repeatability) without the full pass.
         "diagnostics_only": os.environ.get("EXT_EVAL_DIAGNOSTICS", "0") == "1",
+        "environment": environment_record(),
         "output_json": str(work / "metrics.json"),
         "per_block_json": str(work / "per-block.json"),
         "manifest_sha256": info.get("sha256"),

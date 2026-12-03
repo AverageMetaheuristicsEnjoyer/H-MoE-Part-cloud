@@ -276,11 +276,14 @@ def run(model, spec):
             "loss": "GPTModel.compute_language_model_loss (vocab_parallel_cross_entropy, fp32) "
                     "summed per block and divided by the token count",
             "batch_size": 1,
+            "eval_micro_batch": 1,
+            "blocks_per_forward": 1,
             "dtype": "bf16 model weights/compute, fp32 loss (MCore eval path)",
         },
         "runtime": {
             "cuda": torch.cuda.get_device_name(0),
             "torch": torch.__version__,
+            "environment": spec.get("environment"),
             "argv": list(sys.argv),
         },
     }
