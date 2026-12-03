@@ -40,6 +40,11 @@ def _rank():
     return 0
 
 
+def _core(module):
+    """The GPTModel inside MCore's DDP wrapper (the wrapper hides model methods)."""
+    return getattr(module, "module", module)
+
+
 def _sha256(path):
     import hashlib
 
@@ -191,7 +196,7 @@ def independent_check(module, spec, blocks, position_ids):
                 F.cross_entropy(logits_a[0].float(), labels[0], reduction="sum").double().item()
             )
             method_sum = float(
-                module.compute_language_model_loss(
+                _core(module).compute_language_model_loss(
                     labels, logits_a.transpose(0, 1).contiguous()
                 ).double().sum().item()
             )
