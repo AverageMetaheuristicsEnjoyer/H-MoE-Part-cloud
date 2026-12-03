@@ -62,7 +62,7 @@ CHECKPOINTS = {
     "lm3block": {
         "kind": "dir",
         "prefix": "fullrun-016/lm3block/final-17242-weights",
-        "bytes": 2058807512,
+        "bytes": 2058807448,  # 64 B smaller than the other two exports (HF listing, 2026-12-03)
         "label": "3-block R50 (lm3block) -- fullrun-016 from-scratch endpoint, iteration 17242",
     },
     "october-r50": {
@@ -408,7 +408,27 @@ def fetch_checkpoint(tag, destination):
         weights = downloaded[weight_files[0]]
         if spec.get("bytes") and weights["bytes"] != spec["bytes"]:
             raise RuntimeError("weights size %d != expected %d" % (weights["bytes"], spec["bytes"]))
+        # The archive's own per-prefix manifest is authoritative: verify every uploaded file
+        # against the bytes and SHA256 recorded when it was written.
+        archive_manifest = None
+        manifest_key = [path for path in downloaded if path.endswith("checkpoint-manifest.json")]
+        if manifest_key:
+            archive_manifest = json.loads(Path(downloaded[manifest_key[0]]["path"]).read_text())
+            verified = []
+            for item in archive_manifest.get("files", []):
+                relative = item["relative_path"]
+                match = [path for path in downloaded if path.endswith("/" + relative) or path == relative]
+                if not match:
+                    raise RuntimeError("archive manifest lists %s, not present in the prefix" % relative)
+                local = downloaded[match[0]]
+                if local["bytes"] != item["bytes"] or local["sha256"] != item["sha256"]:
+                    raise RuntimeError(
+                        "archive manifest mismatch for %s: %d/%s != %d/%s"
+                        % (relative, local["bytes"], local["sha256"], item["bytes"], item["sha256"]))
+                verified.append(relative)
+            log("EXT_EVAL_ARCHIVE_MANIFEST_VERIFIED files=%r" % (sorted(verified),))
         return {"kind": "dir", "files": downloaded, "weights": weights,
+                "archive_manifest": archive_manifest,
                 "seconds": round(time.monotonic() - started, 1)}
     path = hub.hf_hub_download(repo_id=HF_REPO, filename=spec["filename"], repo_type="model",
                                local_dir=str(destination / "_hf"), token=token)
@@ -510,6 +530,9 @@ def evaluate(tag, repeat=False):
 
     fetched = fetch_checkpoint(tag, work / "hf")
     summary["fetch"] = {key: fetched[key] for key in ("kind", "weights", "seconds")}
+    if fetched.get("archive_manifest"):
+        summary["fetch"]["archive_manifest_verified"] = True
+        summary["fetch"]["archive_manifest"] = fetched["archive_manifest"]
     load = stage_checkpoint(tag, fetched, work)
     summary["staged_load_dir"] = str(load)
 
