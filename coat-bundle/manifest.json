@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-ifm-mbpp-fixture04",
-  "payload_sha256": "a24ffd6967c7ac6658316290766d9e08f7402b5b38245d980d875b9123de9bcf",
+  "bundle_id": "tflm-ifm-gen-screen03",
+  "payload_sha256": "b39ea494338514e491e7046863de45b8df303eb697c7efbbc6a0bac5202fe7b2",
   "ready": [
     "run"
   ]
