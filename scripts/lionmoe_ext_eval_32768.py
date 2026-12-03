@@ -551,6 +551,10 @@ def evaluate(tag, repeat=False):
         "n_blocks": EXPECTED_BLOCKS,
         "prefixes": PREFIXES,
         "progress_every": int(os.environ.get("EXT_EVAL_PROGRESS_EVERY", "1024")),
+        # Independent re-derivation of a few block losses (forward + F.cross_entropy, fp32)
+        # cross-checked against the MCore loss path; see stage3_moe/ext_block_eval.py.
+        "independent_check_blocks": int(os.environ.get("EXT_EVAL_CHECK_BLOCKS", "8")),
+        "independent_check_tolerance": float(os.environ.get("EXT_EVAL_CHECK_TOL", "1e-4")),
         "output_json": str(work / "metrics.json"),
         "per_block_json": str(work / "per-block.json"),
         "manifest_sha256": info.get("sha256"),
