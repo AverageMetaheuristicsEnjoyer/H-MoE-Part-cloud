@@ -126,6 +126,37 @@ def out_root():
     raise RuntimeError("no writable output root")
 
 
+def upload_diag(name, path):
+    """Publish a small artifact to the HF repo's diag/ prefix.
+
+    The Cloud.ru gateway log API has a 1,000-calls/day account quota and returns 429 when it is
+    spent (as it is today), so the job's own stdout is not a reliable place to leave evidence.
+    Metrics JSON is a few kB; nothing large or weight-bearing is uploaded and no checkpoint is
+    touched. Failures here never fail the run -- the local copy stays authoritative.
+    """
+    token = os.environ.get("HF_TOKEN")
+    if not token or os.environ.get("EXT_EVAL_NO_HF_UPLOAD") == "1":
+        log("EXT_EVAL_HF_UPLOAD_SKIPPED %s (no token or disabled)" % name)
+        return None
+    try:
+        from huggingface_hub import HfApi
+
+        absolute = Path(path).resolve()
+        HfApi(token=token).upload_file(
+            path_or_fileobj=str(absolute),
+            path_in_repo="diag/ext-eval-32768/%s" % name,
+            repo_id=HF_REPO,
+            repo_type="model",
+            commit_message="ext-eval-32768 artifact %s" % name,
+        )
+        log("EXT_EVAL_HF_UPLOADED diag/ext-eval-32768/%s bytes=%d"
+            % (name, absolute.stat().st_size))
+        return "diag/ext-eval-32768/%s" % name
+    except Exception as error:
+        log("EXT_EVAL_HF_UPLOAD_FAILED %s: %s" % (name, error))
+        return None
+
+
 def read_manifest(path):
     path = Path(path)
     if not path.is_file():
@@ -312,7 +343,13 @@ def probe():
     except Exception:
         result["hf"] = {"error": traceback.format_exc()[-3000:]}
     result["elapsed_seconds"] = round(time.monotonic() - started, 2)
-    write_json(out_root() / "probe.json", result)
+    try:
+        probe_path = out_root() / "probe.json"
+    except Exception as error:
+        log("EXT_EVAL_OUT_ROOT_FAILED %s (falling back to /tmp)" % error)
+        probe_path = Path("/tmp/ext-eval-probe.json")
+    write_json(probe_path, result)
+    result["hf_artifact"] = upload_diag("probe.json", probe_path)
     log("EXT_EVAL_PROBE_RESULT " + json.dumps(
         {"preflight": result["preflight"], "file_ok": result["file_ok"], "manifest_status": status,
          "bytes": result["file"].get("bytes"), "sha256": result["file"].get("sha256"),
@@ -519,13 +556,21 @@ def evaluate(tag, repeat=False):
         }
     summary["status"] = "ok"
     summary["elapsed_seconds"] = round(time.monotonic() - started, 1)
-    root = out_root()
+    try:
+        root = out_root()
+    except Exception as error:
+        log("EXT_EVAL_OUT_ROOT_FAILED %s (falling back to the job tmp)" % error)
+        root = work
     write_json(root / ("%s-metrics.json" % name), metrics)
     write_json(root / ("%s-summary.json" % name), summary)
     per_block = work / "per-block.json"
     if per_block.is_file():
         shutil.copyfile(per_block, root / ("%s-per-block.json" % name))
     shutil.copyfile(Path(run_info["log"]), root / ("%s-launcher-tail.log" % name))
+    upload_diag("%s-metrics.json" % name, root / ("%s-metrics.json" % name))
+    upload_diag("%s-summary.json" % name, root / ("%s-summary.json" % name))
+    if per_block.is_file():
+        upload_diag("%s-per-block.json" % name, root / ("%s-per-block.json" % name))
     log("EXT_EVAL_SUMMARY " + json.dumps(
         {"tag": name, "prefix_table": summary["prefix_table"], "sanity": summary.get("sanity"),
          "tokens_scored": metrics.get("tokens_scored"),
