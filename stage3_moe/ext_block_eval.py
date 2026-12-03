@@ -41,8 +41,17 @@ def _rank():
 
 
 def _core(module):
-    """The GPTModel inside MCore's DDP wrapper (the wrapper hides model methods)."""
-    return getattr(module, "module", module)
+    """The bare GPTModel under MCore's wrappers (Float16Module -> DDP -> GPTModel).
+
+    The wrappers hide the model's own methods, and the number of layers of wrapping is a
+    configuration detail (a single rank still gets Float16Module and DDP), so unwrap until
+    there is nothing left to unwrap.
+    """
+    seen = 0
+    while hasattr(module, "module") and seen < 8:
+        module = module.module
+        seen += 1
+    return module
 
 
 def _sha256(path):

@@ -517,6 +517,9 @@ def evaluate(tag, repeat=False):
         raise SystemExit("unknown checkpoint tag %r (known: %s)" % (tag, sorted(CHECKPOINTS)))
     spec = CHECKPOINTS[tag]
     name = tag + ("-repeat" if repeat else "")
+    if os.environ.get("EXT_EVAL_DIAGNOSTICS", "0") == "1":
+        # A diagnostics pass scores eight blocks, not the file: keep it out of the real artifact.
+        name += "-diagnostics"
     work = Path(os.environ.get("EXT_EVAL_TMP_ROOT", "/tmp")) / ("hmoe-ext-eval-" + name)
     if work.exists():
         shutil.rmtree(work, ignore_errors=True)
