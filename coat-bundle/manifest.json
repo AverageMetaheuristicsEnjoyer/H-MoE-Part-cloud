@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-mobe-native02",
-  "payload_sha256": "b6e30fa677bcc1dde6f16201fd6b86a271916c7171077ac9376f01743ec75fef",
+  "bundle_id": "tflm-mobe-fit-fast01",
+  "payload_sha256": "3a8cc69e18b234f17c9c21e9d69bdc889b99fff88291d88924f865bf34258995",
   "ready": [
     "run"
   ]
