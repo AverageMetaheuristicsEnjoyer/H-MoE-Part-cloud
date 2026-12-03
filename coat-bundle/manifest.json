@@ -1,6 +1,6 @@
 {
-  "bundle_id": "training-free-looped-moe-20261120-router-windows-v080",
-  "payload_sha256": "14eb1c74bba30b6ab6cd3facb7d1784d6c54224db37f20fec87c18f4239e3c87",
+  "bundle_id": "tflm-rd-huginn-recovery04",
+  "payload_sha256": "1f36654c7ea1555268b1853256c020d27fbdabcfc685a9a2e4eb87226fa5f164",
   "ready": [
     "run"
   ]
