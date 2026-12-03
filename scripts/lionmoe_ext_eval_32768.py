@@ -329,12 +329,19 @@ def probe():
     except Exception:
         result["token_stream"] = {"error": traceback.format_exc()[-3000:]}
     result["volumes"] = volumes()
+    nvidia = shutil.which("nvidia-smi")
+    gpu = "no nvidia-smi (cpu node)"
+    if nvidia:
+        try:
+            gpu = subprocess.run(
+                [nvidia, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
+                capture_output=True, text=True, timeout=60).stdout.strip() or gpu
+        except Exception as error:
+            gpu = "nvidia-smi failed: %s" % error
     result["runtime"] = {
         "python": sys.version.split()[0],
         "python_executable": sys.executable,
-        "nvidia_smi": subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
-            capture_output=True, text=True).stdout.strip() or "no gpu (cpu probe)",
+        "gpu": gpu,
         "cwd": os.getcwd(),
         "argv": sys.argv,
     }
