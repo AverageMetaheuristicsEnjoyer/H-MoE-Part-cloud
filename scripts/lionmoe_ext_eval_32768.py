@@ -88,31 +88,37 @@ _MB4_ROOT = "/workspace-SR006.nfs2/hmoe-checkpoints/stage3-1c-mb4/1c"
 _TRUNK_ROOT = "/workspace-SR006.nfs3/hmoe-checkpoints/stage3/trunk"
 LOCAL_CHECKPOINTS = {
     "1c-muon-bf16-sfp32": {
+        "hf_prefix": "1c-mb4/muon_bf16_state_fp32/iter_0017242", "bytes": 10708281947,
         "root": _MB4_ROOT, "arm": "muon_bf16_state_fp32", "micro_batch": 4,
         "val": 2.650184, "test": 2.634595,
         "label": "1C Muon, bf16 GEMM, FP32 optimizer state, mb=4",
     },
     "1c-muon-bf16-sfp8": {
+        "hf_prefix": "1c-mb4/muon_bf16_state_fp8/iter_0017242", "bytes": 7358584467,
         "root": _MB4_ROOT, "arm": "muon_bf16_state_fp8", "micro_batch": 4,
         "val": 2.648571, "test": 2.632795,
         "label": "1C Muon, bf16 GEMM, FP8 optimizer state, mb=4",
     },
     "1c-adamw-bf16-sfp32": {
+        "hf_prefix": "1c-mb4/adamw_bf16_state_fp32/iter_0017242", "bytes": 14408396319,
         "root": _MB4_ROOT, "arm": "adamw_bf16_state_fp32", "micro_batch": 4,
         "val": 2.675462, "test": 2.659013,
         "label": "1C AdamW, bf16 GEMM, FP32 optimizer state, mb=4",
     },
     "1c-adamw-bf16-sfp8": {
+        "hf_prefix": "1c-mb4/adamw_bf16_state_fp8/iter_0017242", "bytes": 8432352363,
         "root": _MB4_ROOT, "arm": "adamw_bf16_state_fp8", "micro_batch": 4,
         "val": 2.694214, "test": 2.677219,
         "label": "1C AdamW, bf16 GEMM, FP8 optimizer state, mb=4",
     },
     "1c-muon-fp8gemm-sfp32": {
+        "hf_prefix": "1c-mb16/muon_fp8gemm_state_fp32/iter_0017242", "bytes": 10708622491,
         "root": _TRUNK_ROOT, "arm": "muon_fp8gemm_state_fp32", "micro_batch": 16,
         "val": 2.682054, "test": 2.666146,
         "label": "1C Muon, FP8 GEMM (hybrid/delayed), FP32 optimizer state, mb=16",
     },
     "1c-adamw-fp8gemm-sfp32": {
+        "hf_prefix": "1c-mb16/adamw_fp8gemm_state_fp32/iter_0017242", "bytes": 14408736287,
         "root": _TRUNK_ROOT, "arm": "adamw_fp8gemm_state_fp32", "micro_batch": 16,
         "val": 2.724416, "test": 2.706251,
         "label": "1C AdamW, FP8 GEMM (hybrid/delayed), FP32 optimizer state, mb=16",
@@ -583,6 +589,25 @@ def stage_checkpoint(tag, fetched, work):
     return load
 
 
+def fetch_hf_iter(tag, entry, work):
+    """Fetch one archived full-state iteration from HF (the NFS copies were rotated away)."""
+    hub = ensure_hub()
+    token = os.environ.get("HF_TOKEN")
+    remote = entry["hf_prefix"] + "/mp_rank_00/model_optim_rng.pt"
+    started = time.monotonic()
+    path = hub.hf_hub_download(repo_id=HF_REPO, filename=remote, repo_type="model",
+                               local_dir=str(Path(work) / "hf"), token=token)
+    path = Path(path)
+    size = path.stat().st_size
+    if entry.get("bytes") and size != entry["bytes"]:
+        raise RuntimeError("archived %s is %d bytes, expected %d" % (remote, size, entry["bytes"]))
+    log("EXT_EVAL_HF_ITER_FETCHED %s bytes=%d seconds=%.1f"
+        % (remote, size, time.monotonic() - started))
+    return {"kind": "hf-iter",
+            "weights": {"path": str(path), "bytes": size, "sha256": None},
+            "seconds": round(time.monotonic() - started, 1)}
+
+
 def stage_local(tag, entry, work):
     """Point MCore at the arm's own checkpoint on the shared volume, without copying 12 GB."""
     iteration = int(entry.get("iteration", ITERATION))
@@ -720,7 +745,12 @@ def evaluate(tag, repeat=False):
         log("EXT_EVAL_BLOCKED " + json.dumps(summary["data"]["file"].get("checks"), sort_keys=True))
         return 1
 
-    if local:
+    if local and spec.get("hf_prefix"):
+        # The on-volume iteration trees are gone (2026-12-03: the arm dirs hold only their
+        # pointer files), so the same archived iteration is fetched from HF instead.
+        fetched = fetch_hf_iter(tag, spec, work)
+        load = stage_checkpoint(tag, fetched, work)
+    elif local:
         load, fetched = stage_local(tag, spec, work)
     else:
         fetched = fetch_checkpoint(tag, work / "hf")
