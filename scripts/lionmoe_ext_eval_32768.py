@@ -533,8 +533,7 @@ def stage_local(tag, entry, work):
     if target.is_symlink() or target.exists():
         target.unlink()
     os.symlink(str(weights.resolve()), target)
-    (load / "latest_checkpointed_iteration.txt").write_text("%d
-" % iteration)
+    (load / "latest_checkpointed_iteration.txt").write_text(str(iteration) + chr(10))
     write_json(load / "EVAL-ONLY-NOT-RESUMABLE.json",
                {"staged_from": str(weights), "symlinked": True, "iteration": iteration,
                 "weights_only": False, "resumable": False,
@@ -629,6 +628,15 @@ def evaluate(tag, repeat=False):
         summary["checkpoint"]["root"] = spec["root"]
         summary["checkpoint"]["reported_val_17242"] = spec.get("val")
         summary["checkpoint"]["reported_test_17242"] = spec.get("test")
+
+    # Cheap preflight: a module-level syntax error in the code the launcher will import must be
+    # caught here, not after a GPU allocation (it already cost one round of six jobs, 2026-12-03).
+    checks = preflight()
+    summary["preflight"] = checks
+    if not checks["ok"]:
+        summary["status"] = "blocked: preflight failed"
+        log("EXT_EVAL_PREFLIGHT_FAILED " + json.dumps(checks, sort_keys=True))
+        return 1
 
     manifest, status = read_manifest(Path(BLOCKS_PATH).parent / "manifest.json")
     info, ok = check_blocks(BLOCKS_PATH, manifest)
