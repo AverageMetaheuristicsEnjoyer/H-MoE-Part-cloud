@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-mobe-eval-pilot01",
-  "payload_sha256": "57366906429220ddb03252157b40650e83e6a28ad5558f95bfa2e7d2e39bf9e2",
+  "bundle_id": "tflm-mobe-flash-stage01",
+  "payload_sha256": "3e13611b416e8c18f3306e48439cb8bcea7bc9911023e57ad77867ad5f3b45a7",
   "ready": [
     "run"
   ]
