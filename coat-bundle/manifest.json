@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-ifm-trace-verify01",
-  "payload_sha256": "4be66db47a38dbb6238085c6e82055150a975d1ba5dd0ac6ad9c89eacd7c2280",
+  "bundle_id": "tflm-ifm-diagnostic01",
+  "payload_sha256": "aca4a7339e225f134c55be8d2b9d3b2e66dd20d483d9fd12ba42b6d756d8c4f7",
   "ready": [
     "run"
   ]
