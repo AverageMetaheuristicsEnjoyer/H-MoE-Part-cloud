@@ -1,6 +1,6 @@
 {
-  "bundle_id": "ifm-sweep02",
-  "payload_sha256": "206f0bf23ac4f65535febd68b104430f338d7465e0ed31711cf32b3524c990bf",
+  "bundle_id": "ifm-portable-gate02",
+  "payload_sha256": "09353f4c8b5c4ab69f191a0237ffa933e3069254524dfabfa6cf6ede700b5edf",
   "ready": [
     "run"
   ]
