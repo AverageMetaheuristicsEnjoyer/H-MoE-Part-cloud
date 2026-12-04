@@ -1,6 +1,6 @@
 {
-  "bundle_id": "ifm-diagnostic04",
-  "payload_sha256": "0a6c1ea64b33259ca00c7b0453ad64b36dfe9c0116640a0047682412ac3b20d9",
+  "bundle_id": "ifm-validate01",
+  "payload_sha256": "6c0cbb9b3ab4962d22e98686d9f3f90eebdd4b579236ad07c65dec712f678f59",
   "ready": [
     "run"
   ]
