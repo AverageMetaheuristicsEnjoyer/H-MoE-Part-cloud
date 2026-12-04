@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-ifm-diagnostic01",
-  "payload_sha256": "aca4a7339e225f134c55be8d2b9d3b2e66dd20d483d9fd12ba42b6d756d8c4f7",
+  "bundle_id": "ifm-diagnostic02",
+  "payload_sha256": "17f56daa3e98c583905292b723111bbe98530686cedf083616c545b1a463428f",
   "ready": [
     "run"
   ]
