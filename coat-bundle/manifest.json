@@ -1,6 +1,6 @@
 {
-  "bundle_id": "ifm-mc-compact-verify02",
-  "payload_sha256": "49395ee9cca9a28133662e5d919c6678b9824e3d756c9d2931ac729d473a3769",
+  "bundle_id": "ifm-mc-compact-batch01",
+  "payload_sha256": "fac873d0830cbe2b163f4febbc04ce5d6e9dcc9b92e017e0e154d3b5e4ea43e0",
   "ready": [
     "run"
   ]
