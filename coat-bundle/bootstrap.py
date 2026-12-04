@@ -57,5 +57,12 @@ with tempfile.TemporaryDirectory(prefix='encrypted-job-', dir='/tmp') as directo
     print('BUNDLE_AUTHENTICATED=' + manifest['bundle_id'] + ' ROLE=' + role
           + ' WAITED_SECONDS=' + str(int(time.time() - started)), flush=True)
     if sys.argv[1:] != ['--verify-only']:
+        wheel = here / 'lxml-5.4.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl'
+        if hashlib.sha256(wheel.read_bytes()).hexdigest() != '00b8686694423ddae324cf614e1b9659c2edb754de617703c3d29ff568448df5':
+            raise RuntimeError('Pinned lxml wheel failed SHA-256 verification')
+        wheel_env = dict(os.environ, PYTHONUSERBASE=str(source / '.mobe-userbase'))
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '--user', '--no-index', '--no-deps',
+                        '--disable-pip-version-check', str(wheel)], env=wheel_env, check=True)
+        print('MOBE_PINNED_LXML_READY=5.4.0', flush=True)
         os.environ['BUNDLE_ID'] = manifest['bundle_id']
         raise SystemExit(subprocess.call(manifest['entry'] + sys.argv[1:], cwd=source))
