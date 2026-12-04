@@ -1,6 +1,6 @@
 {
-  "bundle_id": "ifm-width-verify01",
-  "payload_sha256": "ce17cc2eb0f89853d68076a23e3cd1afe8a9fec7c2f1adf31d2205673866ea1e",
+  "bundle_id": "ifm-mc-compact01",
+  "payload_sha256": "99e7b13fb2027fb83387adfc364af17c6ddc3e68bd4e815a0b1ad35a756ebac5",
   "ready": [
     "run"
   ]
