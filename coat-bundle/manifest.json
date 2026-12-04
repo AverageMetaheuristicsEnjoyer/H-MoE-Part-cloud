@@ -1,6 +1,6 @@
 {
-  "bundle_id": "ifm-gpu-gate01",
-  "payload_sha256": "e173aacdefbdd7bf427744d9ae1d994caa8064fb2ffae002384ebab9254e886b",
+  "bundle_id": "ifm-sweep01",
+  "payload_sha256": "a3aeef61143ecbc745e840b43fa35b74254adad053a742378e89123e812f3ac8",
   "ready": [
     "run"
   ]
