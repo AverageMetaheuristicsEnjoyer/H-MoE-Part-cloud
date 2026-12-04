@@ -4,14 +4,21 @@ export PYTHONUSERBASE=/home/jovyan/.local-te4
 export PATH=$PYTHONUSERBASE/bin:$PATH
 OUT=/tmp/sweep-progress.txt
 : > "$OUT"
-for pair in A1:261c9587-5eed-4c12-a2d4-d79941a149a3 A2:d4aeac10-ef62-44e7-a4c0-47ab7ef7ea03 A3:afc3e0cf-6bf3-494a-b405-0ef96af2e57c A4:a7a9c6bc-b47f-4fff-bc12-2909a9fd41d5 A5:baf42625-03d3-416e-ab47-ae8dae7aa94b; do
+LIST=${SWEEP_JOB_LIST:-}
+[ -n "$LIST" ] || { echo "no SWEEP_JOB_LIST" > "$OUT"; }
+IFS=',' read -ra PAIRS <<< "$LIST"
+for pair in "${PAIRS[@]:-}"; do
+  [ -n "$pair" ] || continue
   tag=${pair%%:*}; id=${pair#*:}
   f=$(ls /home/jovyan/mlsub-logs/lm-mpi-job-$id/*/rank.0/stdout 2>/dev/null | tail -1)
-  if [ -z "$f" ]; then echo "$tag no-stdout" >> "$OUT"; continue; fi
-  line=$(grep -aoE 'SWEEP_PROGRESS .*' "$f" 2>/dev/null | tail -1)
+  if [ -z "$f" ]; then echo "$tag no-stdout job=$id" >> "$OUT"; continue; fi
+  node=$(grep -aoE 'SWEEP_NODE .*' "$f" 2>/dev/null | tail -1)
+  prog=$(grep -aoE 'SWEEP_PROGRESS .*' "$f" 2>/dev/null | tail -1)
   res=$(grep -aoE 'SWEEP_RESULT .*' "$f" 2>/dev/null | tail -1)
-  echo "$tag progress=${line:-none}" >> "$OUT"
-  if [ -n "$res" ]; then echo "$tag RESULT=$res" >> "$OUT"; fi
+  uns=$(grep -ac 'SWEEP_NODE_UNSUITABLE' "$f" 2>/dev/null)
+  echo "$tag job=$id node=${node:-none}" >> "$OUT"
+  echo "$tag progress=${prog:-none} unsuitable=${uns:-0}" >> "$OUT"
+  [ -n "$res" ] && echo "$tag RESULT=$res" >> "$OUT"
 done
 cat "$OUT"
 python3 - <<'EOF'
