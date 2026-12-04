@@ -1,6 +1,6 @@
 {
-  "bundle_id": "tflm-mobe-full01",
-  "payload_sha256": "2294e5fd9671adab4509c2d03ffefcd6913c167e544ce95a3ed066a604f93813",
+  "bundle_id": "tflm-mobe-handoff01",
+  "payload_sha256": "7c24f4eaed22e9d0257b486a35fedd0122c39b6c62d815e5e047ee532f1017b6",
   "ready": [
     "run"
   ]
