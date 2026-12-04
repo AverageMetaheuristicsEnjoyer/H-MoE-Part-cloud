@@ -1,6 +1,6 @@
 {
-  "bundle_id": "ifm-fresh-validate01",
-  "payload_sha256": "8620ad998bbd2cad2fffa12f197dff406ebd9071f2a1a02ca7096d0ab1c4c951",
+  "bundle_id": "ifm-width01",
+  "payload_sha256": "4c81c2b84cde4b37cfcbee827cc448f80355eb814a070e57f5113f2043fdaf6b",
   "ready": [
     "run"
   ]
