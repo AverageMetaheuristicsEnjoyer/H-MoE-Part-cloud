@@ -1,6 +1,6 @@
 {
-  "bundle_id": "ifm-cuda-preflight01",
-  "payload_sha256": "8857dba8a182a158a7f9e3ed1fecdbc5b4c423a93a43cf9f97cb596d5350022a",
+  "bundle_id": "ifm-fresh-snapshot01",
+  "payload_sha256": "aa57d2ea78fdacdd4d96f76e60a29cae903b16be841d8c2cd22d1bd295ffcb80",
   "ready": [
     "run"
   ]
